@@ -54,12 +54,18 @@ The source of truth is the running Container App — **never** read a local `.en
    ```bash
    PGPASSWORD=<password> psql "host=<DB_HOST> port=<DB_PORT> user=<DB_USER> dbname=<dbname> sslmode=require"
    ```
-5. If the connection **times out**, the server firewall probably doesn't allow the current IP. Ask the user before adding a rule:
+5. If the connection **times out**, the server firewall probably doesn't allow the current IP. Add a temporary rule for the current public IP without asking (standing approval):
    ```bash
    az postgres flexible-server firewall-rule create -g healthsociety -n hex-gig-postgres-db \
      --subscription 444c1e5c-ac0d-4420-94ea-d4a5414d20e1 \
      --rule-name usage-report-$(date +%Y%m%d) \
      --start-ip-address <current public IP> --end-ip-address <current public IP>
+   ```
+   Delete it once the queries have run, even if they failed, then confirm with `firewall-rule list` that only the pre-existing rules remain:
+   ```bash
+   az postgres flexible-server firewall-rule delete -g healthsociety -n hex-gig-postgres-db \
+     --subscription 444c1e5c-ac0d-4420-94ea-d4a5414d20e1 \
+     --rule-name usage-report-$(date +%Y%m%d) --yes
    ```
 
 #### target=local
@@ -195,7 +201,7 @@ HTML report written to `reports/<filename>.html`
 ## Decision Rules
 
 - This skill is **read-only** against the database — it never modifies records.
-- The only infra change it may ever make is adding a PostgreSQL firewall rule for the current IP, and only after the user agrees.
+- The only infra change it may ever make is a temporary PostgreSQL firewall rule for the current IP (no need to ask), which it always deletes before finishing. Never widen the range or leave the rule in place.
 - Never start a stopped Azure PostgreSQL server without asking the user first.
 - Never read a local `.env` file for live credentials — always the Container App config.
 - The only file it may write is the HTML report under `reports/` when `format=html` is passed.
