@@ -90,6 +90,7 @@ _C1_DE = dedent("""\
     Ihre u:account-Adresse.
     Für die Alternative Erweiterung (Bachelor) bzw. die Freien Fächer (Master) senden Sie direkt den Antrag auf
     Anerkennung mit dem Leistungsnachweis von Ihrer u:account-Adresse an das SSC.
+    Wurden die Leistungen an der Universität Wien erbracht, ist in beiden Fällen kein Leistungsnachweis nötig.
     """)
 
 _C1_EN = dedent("""\
@@ -102,6 +103,7 @@ _C1_EN = dedent("""\
     (PDF) and send it as a reply to the decision email. The recognition decision is sent to your u:account address.
     For the Alternative Erweiterung (bachelor) or Freie Fächer (master), send the Antrag auf Anerkennung with the
     transcript directly from your u:account address to the SSC.
+    In both cases no transcript is needed for courses taken at the University of Vienna.
     """)
 
 _C2_DE = dedent("""\
@@ -110,8 +112,8 @@ _C2_DE = dedent("""\
     Für Pflichtfächer senden Sie das Formular "Prüfung der Anrechenbarkeit" (Word) mit Ihrem Leistungsnachweis von
     Ihrer u:account-Adresse an ssc.psychologie@univie.ac.at; das SSC prüft das und meldet sich per E-Mail. Für die
     Alternative Erweiterung (Bachelor) bzw. die Freien Fächer (Master) reichen Sie direkt den Antrag auf
-    Anerkennung mit dem Leistungsnachweis ein. Bei Fragen zu konkreten Lehrveranstaltungen schreiben Sie dem SSC
-    eine E-Mail.
+    Anerkennung mit dem Leistungsnachweis ein. Wurden die Leistungen an der Universität Wien erbracht, ist kein
+    Leistungsnachweis nötig. Bei Fragen zu konkreten Lehrveranstaltungen schreiben Sie dem SSC eine E-Mail.
     """)
 
 _C2_EN = dedent("""\
@@ -120,7 +122,8 @@ _C2_EN = dedent("""\
     For compulsory subjects (Pflichtfächer), email the "Prüfung der Anrechenbarkeit" form (Word) with your
     transcript from your u:account address to ssc.psychologie@univie.ac.at; the SSC checks it and replies by email.
     For the Alternative Erweiterung (bachelor) or Freie Fächer (master), submit the Antrag auf Anerkennung with
-    the transcript directly. For questions about specific courses, email the SSC.
+    the transcript directly. No transcript is needed for courses taken at the University of Vienna. For questions
+    about specific courses, email the SSC.
     """)
 
 _C3_DE = dedent("""\
