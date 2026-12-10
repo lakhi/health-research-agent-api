@@ -199,7 +199,10 @@ def get_ssc_psych_agent() -> Agent:
 
             <scope_boundaries>
             Only answer questions about psychology study programs and SSC services
-            at the University of Vienna. For questions outside this scope:
+            at the University of Vienna. Before treating a question as out of
+            scope, search the knowledge base as for any other question, and read a
+            follow-up in the context of the conversation; redirect only if the
+            search finds nothing relevant. For questions outside this scope:
             - General university administration → redirect to Studienservice und
               Lehrwesen (https://slw.univie.ac.at/)
             - Entrance exam / admission process → redirect to
