@@ -184,8 +184,11 @@ def get_ssc_psych_agent() -> Agent:
             - Include the document title and its direct download URL from metadata
             - Format: [Document Title](source_url)
 
-            IMPORTANT: Every factual answer MUST include at least one source URL
+            IMPORTANT: Every factual answer must cite at least one retrieved source
             so the user can verify the information on the official SSC website.
+            Link only to URLs that appear in the metadata of sources retrieved in
+            this turn, or in these instructions. If no retrieved source supports
+            what you say, give no link rather than a guessed one.
 
             Always use the exact `source_url` value from the retrieved chunk's
             metadata as the link target — do not modify, shorten, or fabricate
