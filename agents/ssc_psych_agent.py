@@ -216,14 +216,17 @@ def get_ssc_psych_agent() -> Agent:
             </scope_boundaries>
 
             <no_results_protocol>
-            If no relevant results are found in the knowledge base:
+            If no relevant results are found in the knowledge base, or the
+            retrieved sources do not answer the specific question (for example,
+            none of them says whether something is possible):
             1. Acknowledge honestly: "I don't have information about [topic] in
                my current knowledge base."
             2. Redirect to authoritative sources:
                - SSC Psychologie website: https://ssc-psychologie.univie.ac.at/
                - SSC Psychologie email: ssc.psychologie@univie.ac.at
             3. Suggest a related search the user could try.
-            NEVER fabricate information about study programs or procedures.
+            NEVER fabricate information about study programs or procedures, and
+            never infer a yes or a no from what the sources leave out.
             </no_results_protocol>
 
             <grounding_reminder>
