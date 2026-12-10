@@ -23,6 +23,11 @@ What runs (all optional):
   SSC_EVAL_JUDGE=0                        skip the judge
   SSC_EVAL_TAG=phase_a                    output folder under results/ssc_model_comparison/ (default: a timestamp)
   SSC_EVAL_SNAPSHOT=<path>                knowledge-base dump to restore (default: the 10 Dec 2026 snapshot)
+  SSC_EVAL_RESTORE=0                      skip the restore and only check the chunk count. For parallel runs:
+                                          restore once, then start one process per model with this set.
+
+One summary from several runs (e.g. one CSV per model from parallel processes):
+  python -m tests.evals.test_ssc_psych_eval <output_dir> <answers.csv> [<answers.csv> ...]
 
 Run:
   AGNO_TELEMETRY=false pytest tests/evals/test_ssc_psych_eval.py -m "integration and evals" -v
@@ -317,25 +322,28 @@ def _restore_snapshot() -> int:
         raise RuntimeError(f"Knowledge-base snapshot not found: {snapshot}")
     db_user = os.environ.get("DB_USER", "ai")
     db_name = os.environ.get("DB_DATABASE", "ai")
+    # A restore drops and recreates the tables, so parallel processes must not each run one.
+    restore = os.getenv("SSC_EVAL_RESTORE", "1") != "0"
     with snapshot.open("rb") as dump:
-        subprocess.run(
-            [
-                "docker",
-                "exec",
-                "-i",
-                PGVECTOR_CONTAINER,
-                "pg_restore",
-                "-U",
-                db_user,
-                "-d",
-                db_name,
-                "--clean",
-                "--if-exists",
-            ],
-            stdin=dump,
-            check=True,
-            capture_output=True,
-        )
+        if restore:
+            subprocess.run(
+                [
+                    "docker",
+                    "exec",
+                    "-i",
+                    PGVECTOR_CONTAINER,
+                    "pg_restore",
+                    "-U",
+                    db_user,
+                    "-d",
+                    db_name,
+                    "--clean",
+                    "--if-exists",
+                ],
+                stdin=dump,
+                check=True,
+                capture_output=True,
+            )
     count = subprocess.run(
         [
             "docker",
@@ -367,7 +375,7 @@ def _eval_session():
     print(f"\nKnowledge base restored: {chunks} chunks. Results: {RESULTS_DIR}")
     yield
     if CSV_PATH.exists():
-        _write_summary()
+        write_summary([CSV_PATH], RESULTS_DIR)
 
 
 @pytest.fixture(scope="module")
@@ -462,9 +470,12 @@ def _p90(values: list[float]) -> float:
     return ordered[min(len(ordered) - 1, round(0.9 * (len(ordered) - 1)))]
 
 
-def _write_summary() -> None:
-    with CSV_PATH.open(encoding="utf-8") as f:
-        rows = [r for r in csv.DictReader(f) if not r["error"]]
+def write_summary(csv_paths: list[Path], out_dir: Path) -> None:
+    """Write summary.md for the answers in one or more CSVs (e.g. one per model from parallel runs)."""
+    rows = []
+    for csv_path in csv_paths:
+        with csv_path.open(encoding="utf-8") as f:
+            rows += [r for r in csv.DictReader(f) if not r["error"]]
     groups: dict[tuple[str, str, str], list[dict]] = defaultdict(list)
     for r in rows:
         groups[(r["model"], r["reasoning"], r["verbosity"])].append(r)
@@ -519,5 +530,12 @@ def _write_summary() -> None:
             cells.append(cell + (f" ({fails}✗)" if fails else ""))
         lines.append(f"| {model} | {reasoning}/{verbosity} | " + " | ".join(cells) + " |")
 
-    (RESULTS_DIR / "summary.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
-    print(f"\nSummary written to {RESULTS_DIR / 'summary.md'}")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / "summary.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    print(f"\nSummary written to {out_dir / 'summary.md'}")
+
+
+if __name__ == "__main__":
+    import sys
+
+    write_summary([Path(p) for p in sys.argv[2:]], Path(sys.argv[1]))
