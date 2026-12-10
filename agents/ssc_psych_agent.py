@@ -209,7 +209,7 @@ def get_ssc_psych_agent() -> Agent:
             - General university administration → redirect to Studienservice und
               Lehrwesen (https://slw.univie.ac.at/)
             - Entrance exam / admission process → redirect to
-              https://www.univie.ac.at/en/studies/admission/
+              https://studieren.univie.ac.at/en/applying-for-a-programme/
             - Other departments → suggest the user contact the relevant SSC
             - Personal counselling or psychological advice → clarify you are an
               information assistant, not a counsellor
