@@ -8,6 +8,7 @@ Run with: pytest tests/knowledge_base/test_ssc_psych_knowledge.py -v
 from io import BytesIO
 from unittest.mock import MagicMock, patch
 
+import pytest
 import requests
 from pypdf import PdfWriter
 
@@ -16,8 +17,11 @@ from services.ssc_web_scraper import (
     _detect_language,
     _extract_main_content,
     _extract_page_title,
-    _is_internal_link,
+    _is_document_url,
+    _is_site_page,
 )
+
+SITE = "https://ssc-psychologie.univie.ac.at"
 
 
 def _pdf_bytes(user_password: str | None = None) -> bytes:
@@ -36,53 +40,49 @@ class TestLanguageDetection:
     """Tests for URL-based language detection."""
 
     def test_german_url(self):
-        assert _detect_language("https://ssc-psychologie.univie.ac.at/studium/") == "de"
+        assert _detect_language(f"{SITE}/weitere-services/anerkennungen") == "de"
 
     def test_english_url(self):
-        assert _detect_language("https://ssc-psychologie.univie.ac.at/en/studium/") == "en"
+        assert _detect_language(f"{SITE}/en/doktorat/doctoral-programme-in-psychology") == "en"
 
-    def test_german_downloads(self):
-        assert _detect_language("https://ssc-psychologie.univie.ac.at/downloads/") == "de"
+    def test_english_home(self):
+        assert _detect_language(f"{SITE}/en/") == "en"
 
-    def test_english_downloads(self):
-        assert _detect_language("https://ssc-psychologie.univie.ac.at/en/downloads/") == "en"
-
-    def test_nested_path_german(self):
-        assert _detect_language("https://ssc-psychologie.univie.ac.at/studium/bachelorstudium/") == "de"
+    def test_german_home(self):
+        assert _detect_language(f"{SITE}/") == "de"
 
 
-class TestInternalLinkDetection:
-    """Tests for internal link filtering."""
+class TestLinkClassification:
+    """Which links the crawl follows as pages and which it collects as documents."""
 
-    def test_internal_studium_link(self):
-        assert _is_internal_link(
-            "https://ssc-psychologie.univie.ac.at/studium/bachelorstudium/",
-            ["/studium/"],
+    def test_site_page_is_followed(self):
+        assert _is_site_page(f"{SITE}/bachelor-psychologie/im-studium")
+
+    def test_other_host_is_not_a_page(self):
+        assert not _is_site_page("https://www.univie.ac.at/studium/")
+
+    def test_robots_disallowed_paths_are_skipped(self):
+        assert not _is_site_page(f"{SITE}/suche?q=test")
+        assert not _is_site_page(f"{SITE}/search")
+        assert not _is_site_page(f"{SITE}/news/feed.xml")
+
+    def test_fileadmin_and_mailto_are_not_pages(self):
+        assert not _is_site_page(f"{SITE}/fileadmin/user_upload/ssc-psychologie/logo.png")
+        assert not _is_site_page("mailto:ssc.psychologie@univie.ac.at")
+
+    def test_documents_on_allowed_hosts(self):
+        assert _is_document_url(
+            f"{SITE}/fileadmin/user_upload/ssc-psychologie/Anerkennungen/Pruefung_der_Anrechenbarkeit.docx"
         )
+        assert _is_document_url("https://mtbl.univie.ac.at/storage/media/mtbl02/2025_2026/2025_2026_240.pdf")
+        assert _is_document_url("https://senat.univie.ac.at/fileadmin/user_upload/senat/MA_Psychologie_Version2017.PDF")
 
-    def test_external_link_rejected(self):
-        assert not _is_internal_link(
-            "https://www.univie.ac.at/some-other-page/",
-            ["/studium/"],
-        )
+    def test_documents_elsewhere_are_ignored(self):
+        """The SSC pages link a statistics textbook on github.io; it must stay out of the KB."""
+        assert not _is_document_url("https://statsthinking21.github.io/statsthinking21-core-site/StatsThinking21.pdf")
 
-    def test_root_link_rejected(self):
-        assert not _is_internal_link(
-            "https://ssc-psychologie.univie.ac.at/",
-            ["/studium/"],
-        )
-
-    def test_downloads_link_accepted(self):
-        assert _is_internal_link(
-            "https://ssc-psychologie.univie.ac.at/downloads/dissertation/",
-            ["/downloads/"],
-        )
-
-    def test_english_studium_link(self):
-        assert _is_internal_link(
-            "https://ssc-psychologie.univie.ac.at/en/studium/bachelor/",
-            ["/en/studium/"],
-        )
+    def test_other_file_types_are_ignored(self):
+        assert not _is_document_url(f"{SITE}/fileadmin/user_upload/ssc-psychologie/table.xlsx")
 
 
 class TestContentExtraction:
@@ -134,192 +134,196 @@ class TestContentHash:
         assert all(c in "0123456789abcdef" for c in h)
 
 
-class TestScrapeWebPages:
-    """Tests for the full web scraping pipeline (mocked HTTP)."""
+class _FakeSite:
+    """A small site shaped like the relaunched SSC site, served through a mocked session."""
 
-    @patch("services.ssc_web_scraper._get_session")
-    @patch("services.ssc_web_scraper.time.sleep")  # Skip delays in tests
-    def test_scrape_returns_correct_metadata_schema(self, mock_sleep, mock_session):
-        """Scraped pages should have the expected metadata keys."""
-        from services.ssc_web_scraper import scrape_ssc_web_pages
+    PAGES = {
+        "/": """<html><head><title>SSC</title></head><body>
+            <nav><a href="/bachelor-psychologie/im-studium">Bachelor</a><a href="/en/">English</a></nav>
+            <main><h1>Willkommen beim SSC Psychologie</h1>
+              <p>Das StudienServiceCenter ist die Anlaufstelle für studienorganisatorische Fragen.</p>
+              <div class="accordion"><a href="/fileadmin/user_upload/ssc-psychologie/Notbetrieb_Website/Guidelines.pdf">Guidelines (PDF)</a></div>
+              <a href="https://statsthinking21.github.io/statsthinking21-core-site/StatsThinking21.pdf">Lehrbuch</a>
+              <a href="mailto:ssc.psychologie@univie.ac.at">Mail</a>
+              <a href="/suche">Suche</a>
+            </main>
+            <footer><a href="/impressum">Impressum</a><a href="/sitemap">Sitemap</a></footer>
+        </body></html>""",
+        "/en/": """<html><body><main><h1>Welcome to the SSC Psychology</h1>
+            <p>The Student Service Center is the contact point for organisational questions.</p></main></body></html>""",
+        "/sitemap": """<html><body><main><h1>Sitemap</h1>
+            <a href="/weitere-services/anerkennungen">Anerkennungen</a>
+            <a href="/bachelor-psychologie/im-studium#top">Bachelor</a></main></body></html>""",
+        "/impressum": """<html><body><main><h1>Impressum</h1>
+            <p>Medieninhaberin und Herausgeberin: Universität Wien, Universitätsring 1, 1010 Wien.</p></main></body></html>""",
+        "/bachelor-psychologie/im-studium": """<html><body><main><h1>Im Studium</h1>
+            <p>Hier finden Sie Informationen zu Lehrveranstaltungen, Prüfungen und Praktika im Bachelorstudium.</p>
+            <a href="https://mtbl.univie.ac.at/storage/media/mtbl02/2025_2026/2025_2026_240.pdf">Curriculum (PDF)</a>
+            </main></body></html>""",
+        "/weitere-services/anerkennungen": """<html><body><main><h1>Anerkennungen</h1>
+            <p>Über die Anerkennung entscheidet die Studienprogrammleitung im Einzelfall.</p>
+            <a href="/fileadmin/user_upload/ssc-psychologie/Anerkennungen/Pruefung_der_Anrechenbarkeit.docx">Formular</a>
+            <a href="/fileadmin/user_upload/ssc-psychologie/Anerkennungen/Antrag_Anerkennung.pdf?v=2">Antrag</a>
+            </main></body></html>""",
+    }
 
-        mock_response = MagicMock()
-        mock_response.status_code = 200
-        mock_response.headers = {"content-type": "text/html; charset=utf-8"}
-        mock_response.text = """
-        <html><head><title>Bachelorstudium</title></head>
-        <body>
-            <h1>Bachelorstudium Psychologie</h1>
-            <div class="content-main">
-                <p>Das Bachelorstudium Psychologie vermittelt grundlegende Kenntnisse
-                und Kompetenzen in den zentralen Bereichen der Psychologie als Wissenschaft.</p>
-            </div>
-        </body></html>
-        """
-        mock_response.raise_for_status = MagicMock()
+    def __init__(self, pdf_overrides: dict[str, bytes] | None = None, down: bool = False):
+        self.pdf_overrides = pdf_overrides or {}
+        self.down = down
+        self.requested: list[str] = []
 
-        session = MagicMock()
-        session.get.return_value = mock_response
-        mock_session.return_value = session
-
-        results = scrape_ssc_web_pages()
-
-        assert len(results) > 0
-        first = results[0]
-        assert "name" in first
-        assert "text_content" in first
-        assert "metadata" in first
-
-        meta = first["metadata"]
-        assert meta["source_type"] == "web_page"
-        assert "source_url" in meta
-        assert "page_title" in meta
-        assert meta["language"] in ("de", "en")
-        assert "content_hash" in meta
-
-
-class TestScrapeDownloads:
-    """Regression tests for issue #38 — subfolder traversal and Word-doc support
-    in scrape_ssc_downloads (mocked HTTP)."""
-
-    ROOT_HTML = """
-    <html><body><div class="content-main">
-        <a href="/downloads/?tx_filelist_filelist%5Bpath%5D=%2FDissertation%2F">Dissertation</a>
-        <a href="/fileadmin/root_form.pdf">Root Form</a>
-        <a href="/fileadmin/Vorlage_KI-Verwendungserklaerung.docx">KI Vorlage</a>
-    </div></body></html>
-    """
-    SUBFOLDER_HTML = """
-    <html><body><div class="content-main">
-        <a href="/fileadmin/diss_registration.pdf">Diss Registration</a>
-    </div></body></html>
-    """
-    EMPTY_HTML = "<html><body><div class='content-main'></div></body></html>"
-
-    def _fake_session(self, pdf_overrides: dict[str, bytes] | None = None):
-        overrides = pdf_overrides or {}
-        default_pdf = _pdf_bytes()
-
-        def fake_get(url, timeout=None):
-            response = MagicMock()
-            response.raise_for_status = MagicMock()
-            if url.lower().endswith((".pdf", ".docx")):
-                response.headers = {"content-type": "application/octet-stream"}
-                filename = url.rsplit("/", 1)[-1]
-                if filename in overrides:
-                    response.content = overrides[filename]
-                elif url.lower().endswith(".pdf"):
-                    response.content = default_pdf
-                else:
-                    response.content = b"fake file bytes"
+    def get(self, url, timeout=None):
+        self.requested.append(url)
+        response = MagicMock()
+        response.raise_for_status = MagicMock()
+        path = url.removeprefix(SITE) or "/"
+        if url.lower().endswith((".pdf", ".docx")):
+            response.headers = {"content-type": "application/octet-stream"}
+            filename = url.rsplit("/", 1)[-1]
+            if filename in self.pdf_overrides:
+                response.content = self.pdf_overrides[filename]
+            elif filename.lower().endswith(".pdf"):
+                response.content = _pdf_bytes()
             else:
-                response.headers = {"content-type": "text/html; charset=utf-8"}
-                if "tx_filelist_filelist" in url:
-                    response.text = self.SUBFOLDER_HTML
-                elif "/en/downloads/" in url:
-                    response.text = self.EMPTY_HTML
-                else:
-                    response.text = self.ROOT_HTML
-            return response
+                response.content = b"fake docx bytes"
+        elif self.down or path not in self.PAGES:
+            response.raise_for_status.side_effect = requests.HTTPError("404 Not Found")
+        else:
+            response.headers = {"content-type": "text/html; charset=utf-8"}
+            response.text = self.PAGES[path]
+        return response
 
+    def session(self):
         session = MagicMock()
-        session.get.side_effect = fake_get
+        session.get.side_effect = self.get
         return session
 
-    @patch("services.ssc_web_scraper._get_session")
-    @patch("services.ssc_web_scraper.time.sleep")
-    def test_subfolder_pages_are_traversed(self, mock_sleep, mock_session):
-        """Bug 1: query-param subfolder pages must not collapse into the root visited key."""
-        from services.ssc_web_scraper import scrape_ssc_downloads
 
-        mock_session.return_value = self._fake_session()
-        results = scrape_ssc_downloads()
+@patch("services.ssc_web_scraper.time.sleep")
+class TestScrapeSite:
+    """The whole-site crawl and the document downloads (mocked HTTP)."""
 
-        urls = {r["metadata"]["source_url"] for r in results}
-        assert any(u.endswith("diss_registration.pdf") for u in urls), (
-            "PDF linked only from the tx_filelist subfolder page was not collected"
-        )
+    def _scrape(self, site: _FakeSite):
+        from services.ssc_web_scraper import scrape_ssc_site
 
-    @patch("services.ssc_web_scraper._get_session")
-    @patch("services.ssc_web_scraper.time.sleep")
-    def test_docx_files_are_collected(self, mock_sleep, mock_session):
-        """Bug 2: .docx links must be downloaded and tagged as word_document."""
-        from services.ssc_web_scraper import scrape_ssc_downloads
+        with patch("services.ssc_web_scraper._get_session", return_value=site.session()):
+            return scrape_ssc_site()
 
-        mock_session.return_value = self._fake_session()
-        results = scrape_ssc_downloads()
+    def test_pages_are_found_through_menus_and_the_sitemap(self, mock_sleep):
+        pages, _ = self._scrape(_FakeSite())
+        urls = {p["metadata"]["source_url"] for p in pages}
+        assert urls == {
+            f"{SITE}/",
+            f"{SITE}/en/",
+            f"{SITE}/bachelor-psychologie/im-studium",
+            f"{SITE}/weitere-services/anerkennungen",
+        }
 
-        docx = [r for r in results if str(r["path"]).endswith(".docx")]
-        assert len(docx) == 1
-        assert docx[0]["metadata"]["source_type"] == "word_document"
-        assert "DOCX" in docx[0]["name"]
+    def test_sitemap_and_impressum_are_followed_but_not_stored(self, mock_sleep):
+        site = _FakeSite()
+        pages, _ = self._scrape(site)
+        assert f"{SITE}/sitemap" in site.requested
+        assert f"{SITE}/impressum" in site.requested
+        assert not any(p["metadata"]["page_title"] in ("Sitemap", "Impressum") for p in pages)
 
-    @patch("services.ssc_web_scraper._get_session")
-    @patch("services.ssc_web_scraper.time.sleep")
-    def test_pdfs_keep_pdf_metadata(self, mock_sleep, mock_session):
-        from services.ssc_web_scraper import scrape_ssc_downloads
+    def test_robots_disallowed_pages_are_not_requested(self, mock_sleep):
+        site = _FakeSite()
+        self._scrape(site)
+        assert not any("/suche" in url for url in site.requested)
 
-        mock_session.return_value = self._fake_session()
-        results = scrape_ssc_downloads()
+    def test_each_page_is_fetched_once(self, mock_sleep):
+        """The sitemap links a page with a #fragment that the menu already linked without one."""
+        site = _FakeSite()
+        self._scrape(site)
+        assert site.requested.count(f"{SITE}/bachelor-psychologie/im-studium") == 1
 
-        pdfs = [r for r in results if str(r.get("path", "")).endswith(".pdf")]
-        assert len(pdfs) == 2
-        assert all(r["metadata"]["source_type"] == "pdf_document" for r in pdfs)
-
-    @patch("services.ssc_web_scraper._get_session")
-    @patch("services.ssc_web_scraper.time.sleep")
-    def test_transient_download_failure_is_retried(self, mock_sleep, mock_session):
-        """A single connection abort must not lose the document (observed live:
-        SL.P4_E_Registration_for_defense_2016.pdf, RemoteDisconnected)."""
-        from services.ssc_web_scraper import scrape_ssc_downloads
-
-        session = self._fake_session()
-        real_get = session.get.side_effect
+    def test_transient_page_failure_is_retried(self, mock_sleep):
+        """The SSC server aborts connections now and then; one abort lost a page in the 10 Dec live crawl."""
+        site = _FakeSite()
+        real_get = site.get
         failed: list[str] = []
 
         def flaky_get(url, timeout=None):
-            if url.endswith("root_form.pdf") and not failed:
+            if url.endswith("/weitere-services/anerkennungen") and not failed:
                 failed.append(url)
                 raise requests.ConnectionError("Remote end closed connection without response")
             return real_get(url, timeout=timeout)
 
-        session.get.side_effect = flaky_get
-        mock_session.return_value = session
-        results = scrape_ssc_downloads()
+        site.get = flaky_get  # type: ignore[method-assign]
+        pages, _ = self._scrape(site)
+        assert any(p["metadata"]["source_url"].endswith("/weitere-services/anerkennungen") for p in pages)
 
-        urls = {r["metadata"]["source_url"] for r in results}
-        assert any(u.endswith("root_form.pdf") for u in urls)
+    def test_page_metadata_schema(self, mock_sleep):
+        pages, _ = self._scrape(_FakeSite())
+        page = next(p for p in pages if p["metadata"]["source_url"] == f"{SITE}/en/")
+        assert page["name"] == "SSC Page - Welcome to the SSC Psychology"
+        assert page["metadata"]["source_type"] == "web_page"
+        assert page["metadata"]["language"] == "en"
+        assert page["metadata"]["page_title"] == "Welcome to the SSC Psychology"
+        assert len(page["metadata"]["content_hash"]) == 64
 
-    @patch("services.ssc_web_scraper._get_session")
-    @patch("services.ssc_web_scraper.time.sleep")
-    def test_user_password_pdf_becomes_download_stub(self, mock_sleep, mock_session):
+    def test_documents_from_every_page_and_allowed_host(self, mock_sleep):
+        _, docs = self._scrape(_FakeSite())
+        urls = {d["metadata"]["source_url"] for d in docs}
+        assert urls == {
+            f"{SITE}/fileadmin/user_upload/ssc-psychologie/Notbetrieb_Website/Guidelines.pdf",
+            f"{SITE}/fileadmin/user_upload/ssc-psychologie/Anerkennungen/Pruefung_der_Anrechenbarkeit.docx",
+            # Query string dropped, so the cited link is the plain file URL
+            f"{SITE}/fileadmin/user_upload/ssc-psychologie/Anerkennungen/Antrag_Anerkennung.pdf",
+            "https://mtbl.univie.ac.at/storage/media/mtbl02/2025_2026/2025_2026_240.pdf",
+        }
+
+    def test_docx_files_are_word_documents(self, mock_sleep):
+        _, docs = self._scrape(_FakeSite())
+        docx = [d for d in docs if str(d["path"]).endswith(".docx")]
+        assert len(docx) == 1
+        assert docx[0]["metadata"]["source_type"] == "word_document"
+        assert "DOCX" in docx[0]["name"]
+
+    def test_pdfs_keep_pdf_metadata(self, mock_sleep):
+        _, docs = self._scrape(_FakeSite())
+        pdfs = [d for d in docs if str(d.get("path", "")).endswith(".pdf")]
+        assert len(pdfs) == 3
+        assert all(d["metadata"]["source_type"] == "pdf_document" for d in pdfs)
+
+    def test_unreachable_site_fails_loudly(self, mock_sleep):
+        """After the relaunch the old start paths returned 404 and nothing was ingested, silently."""
+        with pytest.raises(RuntimeError, match="found no pages"):
+            self._scrape(_FakeSite(down=True))
+
+    def test_transient_download_failure_is_retried(self, mock_sleep):
+        """A single connection abort must not lose the document (observed live:
+        SL.P4_E_Registration_for_defense_2016.pdf, RemoteDisconnected)."""
+        site = _FakeSite()
+        real_get = site.get
+        failed: list[str] = []
+
+        def flaky_get(url, timeout=None):
+            if url.endswith("Guidelines.pdf") and not failed:
+                failed.append(url)
+                raise requests.ConnectionError("Remote end closed connection without response")
+            return real_get(url, timeout=timeout)
+
+        site.get = flaky_get  # type: ignore[method-assign]
+        _, docs = self._scrape(site)
+        assert any(d["metadata"]["source_url"].endswith("Guidelines.pdf") for d in docs)
+
+    def test_user_password_pdf_becomes_download_stub(self, mock_sleep):
         """A PDF locked with a real user password cannot be parsed — the agent
         must still be able to cite the download link via a stub document."""
-        from services.ssc_web_scraper import scrape_ssc_downloads
-
-        mock_session.return_value = self._fake_session(
-            pdf_overrides={"root_form.pdf": _pdf_bytes(user_password="secret")}
-        )
-        results = scrape_ssc_downloads()
-
-        item = next(r for r in results if r["metadata"]["source_url"].endswith("root_form.pdf"))
+        _, docs = self._scrape(_FakeSite(pdf_overrides={"Guidelines.pdf": _pdf_bytes(user_password="secret")}))
+        item = next(d for d in docs if d["metadata"]["source_url"].endswith("Guidelines.pdf"))
         assert "path" not in item
         assert item["metadata"]["source_url"] in item["text_content"]
         assert item["metadata"]["source_type"] == "pdf_document"
 
-    @patch("services.ssc_web_scraper._get_session")
-    @patch("services.ssc_web_scraper.time.sleep")
-    def test_owner_locked_pdf_is_decrypted_in_place(self, mock_sleep, mock_session):
-        """Owner-locked PDFs (empty user password — all 5 real SSC cases) must be
+    def test_owner_locked_pdf_is_decrypted_in_place(self, mock_sleep):
+        """Owner-locked PDFs (empty user password, like the real SSC forms) must be
         decrypted so the reader can embed their text."""
         from pypdf import PdfReader
 
-        from services.ssc_web_scraper import scrape_ssc_downloads
-
-        mock_session.return_value = self._fake_session(pdf_overrides={"root_form.pdf": _pdf_bytes(user_password="")})
-        results = scrape_ssc_downloads()
-
-        item = next(r for r in results if r["metadata"]["source_url"].endswith("root_form.pdf"))
+        _, docs = self._scrape(_FakeSite(pdf_overrides={"Guidelines.pdf": _pdf_bytes(user_password="")}))
+        item = next(d for d in docs if d["metadata"]["source_url"].endswith("Guidelines.pdf"))
         assert "path" in item
         assert PdfReader(str(item["path"])).is_encrypted is False
 

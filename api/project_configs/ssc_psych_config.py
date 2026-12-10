@@ -77,7 +77,7 @@ class SscPsychConfig(ProjectConfig):
 
         from agno.knowledge.chunking.semantic import SemanticChunking
 
-        from services.ssc_web_scraper import scrape_ssc_downloads, scrape_ssc_web_pages
+        from services.ssc_web_scraper import scrape_ssc_site
 
         pdf_reader = NonEmptyPDFReader(
             chunking_strategy=SemanticChunking(
@@ -94,8 +94,8 @@ class SscPsychConfig(ProjectConfig):
             ssc_agent = agents[0]
             knowledge = require_knowledge(ssc_agent)
 
-            # Load web pages from SSC website
-            web_pages = scrape_ssc_web_pages()
+            # One crawl of the whole site yields the pages and the documents they link to
+            web_pages, docs = scrape_ssc_site()
             for i, item in enumerate(web_pages, 1):
                 print(f"  [{i}/{len(web_pages)}] Embedding web page: {item['name']}")
                 await knowledge.ainsert(
@@ -106,8 +106,7 @@ class SscPsychConfig(ProjectConfig):
                 )
             print(f"✅ Web pages loaded ({len(web_pages)} pages)")
 
-            # Load PDF and Word documents from SSC downloads section
-            docs = scrape_ssc_downloads()
+            # Load the PDF and Word documents linked from those pages
             for i, item in enumerate(docs, 1):
                 if "text_content" in item:
                     # Password-locked PDF: embed the download stub so the agent

@@ -1,9 +1,13 @@
 """
 Web scraper for the SSC Psychologie website.
 
-Crawls pages under https://ssc-psychologie.univie.ac.at/studium/ and
-downloads PDF documents from https://ssc-psychologie.univie.ac.at/downloads/.
-Preserves source URLs as metadata so the agent can cite them in responses.
+Crawls every page of https://ssc-psychologie.univie.ac.at/ (German and English), starting
+from the home pages and the HTML sitemap, and downloads the PDF and Word documents those
+pages link to. Preserves source URLs as metadata so the agent can cite them in responses.
+
+The site was relaunched in autumn 2026: the old /studium/ and /downloads/ sections are
+gone, and downloads now sit on the topic pages (some inside accordions, which are in the
+static HTML).
 """
 
 import hashlib
@@ -21,8 +25,17 @@ from pypdf import PdfReader, PdfWriter
 logger = logging.getLogger(__name__)
 
 BASE_URL = "https://ssc-psychologie.univie.ac.at"
-STUDIUM_PATHS = ["/studium/", "/en/studium/"]
-DOWNLOADS_PATHS = ["/downloads/", "/en/downloads/"]
+SITE_HOST = urlparse(BASE_URL).netloc
+# The HTML sitemap page links every page; sitemap.xml is empty on the relaunched site.
+SEED_PATHS = ["/", "/en/", "/sitemap"]
+# Followed for links but not stored: a link list and the legal notice hold no study information.
+LINK_ONLY_PATHS = frozenset({"/sitemap", "/impressum"})
+# From robots.txt.
+DISALLOWED_PATH_PREFIXES = ("/search", "/suche")
+DOCUMENT_EXTENSIONS = (".pdf", ".docx")
+# Documents come only from the SSC site and the university's curriculum hosts (Mitteilungsblatt,
+# Senat). Anything else the pages link to, such as a statistics textbook on github.io, stays out.
+DOCUMENT_HOSTS = frozenset({SITE_HOST, "mtbl.univie.ac.at", "senat.univie.ac.at"})
 REQUEST_DELAY_SECONDS = 0.5
 REQUEST_TIMEOUT_SECONDS = 30
 DOWNLOAD_RETRY_ATTEMPTS = 3
@@ -36,8 +49,8 @@ def _get_session() -> requests.Session:
     return session
 
 
-def _download_with_retry(session: requests.Session, url: str) -> Optional[requests.Response]:
-    """GET with retries — the SSC file server occasionally aborts connections."""
+def _get_with_retry(session: requests.Session, url: str) -> Optional[requests.Response]:
+    """GET with retries: the SSC server occasionally aborts connections, for pages and files alike."""
     for attempt in range(1, DOWNLOAD_RETRY_ATTEMPTS + 1):
         try:
             time.sleep(REQUEST_DELAY_SECONDS)
@@ -46,9 +59,9 @@ def _download_with_retry(session: requests.Session, url: str) -> Optional[reques
             return response
         except requests.RequestException as e:
             if attempt < DOWNLOAD_RETRY_ATTEMPTS:
-                logger.info(f"Download attempt {attempt}/{DOWNLOAD_RETRY_ATTEMPTS} failed for {url}: {e} — retrying")
+                logger.info(f"Attempt {attempt}/{DOWNLOAD_RETRY_ATTEMPTS} failed for {url}: {e} — retrying")
             else:
-                logger.warning(f"Failed to download {url} after {DOWNLOAD_RETRY_ATTEMPTS} attempts: {e}")
+                logger.warning(f"Failed to fetch {url} after {DOWNLOAD_RETRY_ATTEMPTS} attempts: {e}")
     return None
 
 
@@ -93,13 +106,30 @@ def _href_of(link: Tag) -> str:
     return " ".join(href)
 
 
-def _is_internal_link(url: str, allowed_prefixes: list[str]) -> bool:
-    """Check if a URL is an internal link within the allowed path prefixes."""
+def _normalize_url(url: str) -> str:
+    """scheme://host/path without query or fragment, so each page or file has one key."""
     parsed = urlparse(url)
-    if parsed.netloc and parsed.netloc != urlparse(BASE_URL).netloc:
+    return f"{parsed.scheme}://{parsed.netloc}{parsed.path}"
+
+
+def _is_document_url(url: str) -> bool:
+    """A PDF or Word file on one of the allowed document hosts."""
+    parsed = urlparse(url)
+    return parsed.netloc in DOCUMENT_HOSTS and parsed.path.lower().endswith(DOCUMENT_EXTENSIONS)
+
+
+def _is_site_page(url: str) -> bool:
+    """An HTML page of the SSC site that robots.txt lets us crawl."""
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https") or parsed.netloc != SITE_HOST:
         return False
     path = parsed.path
-    return any(path.startswith(prefix) for prefix in allowed_prefixes)
+    return not (
+        path.startswith(DISALLOWED_PATH_PREFIXES)
+        or path.endswith("feed.xml")
+        or path.startswith("/fileadmin/")
+        or path.lower().endswith(DOCUMENT_EXTENSIONS)
+    )
 
 
 def _detect_language(url: str) -> str:
@@ -160,165 +190,99 @@ def _content_hash(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def scrape_ssc_web_pages() -> list[dict]:
-    """
-    Crawl all pages under the SSC Psychologie /studium/ section (German + English).
+def _page_record(url: str, soup: BeautifulSoup) -> Optional[dict]:
+    """Knowledge-base record for one crawled page, or None when it has too little text."""
+    title = _extract_page_title(soup)
+    content = _extract_main_content(soup)
+    if not content or len(content) < 50:
+        logger.debug(f"Skipping {url} — insufficient content ({len(content)} chars)")
+        return None
+    language = _detect_language(url)
+    logger.info(f"Scraped: {title} ({language}) — {url}")
+    return {
+        "name": f"SSC Page - {title}",
+        "text_content": content,
+        "metadata": {
+            "source_type": "web_page",
+            "source_url": url,
+            "page_title": title,
+            "language": language,
+            "content_hash": _content_hash(content),
+        },
+    }
 
-    Returns a list of dicts, each with:
-        - name: Document name for the knowledge base
-        - text_content: Extracted page text
-        - metadata: Dict with source_type, source_url, page_title, language, content_hash
+
+def _crawl_site(session: requests.Session) -> tuple[list[dict], set[str]]:
+    """Breadth-first crawl of the whole SSC site.
+
+    Returns the page records and the URLs of every document the pages link to.
     """
-    session = _get_session()
     visited: set[str] = set()
-    results: list[dict] = []
-
-    # Build initial queue from both German and English entry points
-    queue: list[str] = [f"{BASE_URL}{path}" for path in STUDIUM_PATHS]
-    allowed_prefixes = STUDIUM_PATHS.copy()
+    pages: list[dict] = []
+    document_urls: set[str] = set()
+    queue: list[str] = [f"{BASE_URL}{path}" for path in SEED_PATHS]
 
     while queue:
-        url = queue.pop(0)
-
-        # Normalize URL (strip fragment, ensure trailing consistency)
-        parsed = urlparse(url)
-        normalized = f"{parsed.scheme}://{parsed.netloc}{parsed.path}"
-        if normalized in visited:
+        url = _normalize_url(queue.pop(0))
+        if url in visited:
             continue
-        visited.add(normalized)
+        visited.add(url)
 
-        try:
-            time.sleep(REQUEST_DELAY_SECONDS)
-            response = session.get(url, timeout=REQUEST_TIMEOUT_SECONDS)
-            response.raise_for_status()
-        except requests.RequestException as e:
-            logger.warning(f"Failed to fetch {url}: {e}")
+        response = _get_with_retry(session, url)
+        if response is None:
             continue
 
         if "text/html" not in response.headers.get("content-type", ""):
             continue
 
         soup = BeautifulSoup(response.text, "html.parser")
-        title = _extract_page_title(soup)
-        content = _extract_main_content(soup)
 
-        if not content or len(content) < 50:
-            logger.debug(f"Skipping {url} — insufficient content ({len(content)} chars)")
-            continue
-
-        language = _detect_language(url)
-        results.append(
-            {
-                "name": f"SSC Page - {title}",
-                "text_content": content,
-                "metadata": {
-                    "source_type": "web_page",
-                    "source_url": normalized,
-                    "page_title": title,
-                    "language": language,
-                    "content_hash": _content_hash(content),
-                },
-            }
-        )
-        logger.info(f"Scraped: {title} ({language}) — {normalized}")
-
-        # Discover internal links within /studium/
+        # Collect links before extracting the content: extraction removes the navigation,
+        # and the menus are where most pages are linked from.
         for link in soup.find_all("a", href=True):
-            href = _href_of(link)
-            full_url = urljoin(url, href)
-            full_parsed = urlparse(full_url)
-            full_normalized = f"{full_parsed.scheme}://{full_parsed.netloc}{full_parsed.path}"
+            full_url = urljoin(url, _href_of(link))
+            if _is_document_url(full_url):
+                document_urls.add(_normalize_url(full_url))
+            elif _is_site_page(full_url):
+                page_url = _normalize_url(full_url)
+                if page_url not in visited:
+                    queue.append(page_url)
 
-            if full_normalized not in visited and _is_internal_link(full_url, allowed_prefixes):
-                queue.append(full_url)
+        if urlparse(url).path in LINK_ONLY_PATHS:
+            continue
+        page = _page_record(url, soup)
+        if page:
+            pages.append(page)
 
-    logger.info(f"Scraped {len(results)} web pages from SSC Psychologie website")
-    return results
+    return pages, document_urls
 
 
-def scrape_ssc_downloads() -> list[dict]:
-    """
-    Scrape the SSC Psychologie /downloads/ section and download all linked PDFs and Word docs.
-
-    The TYPO3 filelist extension serves every folder view at /downloads/ with a
-    tx_filelist_filelist[path] query param. Both the visited-page key and the link-dedup
-    key must include the query string, otherwise all subfolder pages collapse to the same
-    normalized path and are skipped after the first visit.
+def _download_documents(session: requests.Session, document_urls: set[str]) -> list[dict]:
+    """Download the linked PDF and Word documents into a fixed temp directory.
 
     Returns a list of dicts, each with:
         - name: Document name for the knowledge base
-        - path: Path to the downloaded file
+        - path: Path to the downloaded file, or text_content holding a download stub
+          for a PDF locked with a real password
         - metadata: Dict with source_type, source_url, document_title, language
     """
-    session = _get_session()
-    visited_pages: set[str] = set()
-    doc_urls: set[str] = set()
     results: list[dict] = []
-
-    # Crawl /downloads/ pages to find document links
-    queue: list[str] = [f"{BASE_URL}{path}" for path in DOWNLOADS_PATHS]
-    allowed_prefixes = DOWNLOADS_PATHS.copy()
-
-    while queue:
-        url = queue.pop(0)
-        parsed = urlparse(url)
-        # Include query string — TYPO3 folder nav uses tx_filelist_filelist[path] params
-        qs = f"?{parsed.query}" if parsed.query else ""
-        normalized = f"{parsed.scheme}://{parsed.netloc}{parsed.path}{qs}"
-
-        if normalized in visited_pages:
-            continue
-        visited_pages.add(normalized)
-
-        try:
-            time.sleep(REQUEST_DELAY_SECONDS)
-            response = session.get(url, timeout=REQUEST_TIMEOUT_SECONDS)
-            response.raise_for_status()
-        except requests.RequestException as e:
-            logger.warning(f"Failed to fetch {url}: {e}")
-            continue
-
-        if "text/html" not in response.headers.get("content-type", ""):
-            continue
-
-        soup = BeautifulSoup(response.text, "html.parser")
-
-        # Collect PDF and Word document links
-        for link in soup.find_all("a", href=True):
-            href = _href_of(link)
-            full_url = urljoin(url, href)
-
-            if full_url.lower().endswith((".pdf", ".docx")):
-                doc_urls.add(full_url)
-
-            # Follow internal links within /downloads/ (includes query-param subfolder pages)
-            full_parsed = urlparse(full_url)
-            full_qs = f"?{full_parsed.query}" if full_parsed.query else ""
-            full_normalized = f"{full_parsed.scheme}://{full_parsed.netloc}{full_parsed.path}{full_qs}"
-            if full_normalized not in visited_pages and _is_internal_link(full_url, allowed_prefixes):
-                queue.append(full_url)
-
-    # Download documents to temp directory
-    if not doc_urls:
-        logger.warning("No documents found on SSC downloads pages")
+    if not document_urls:
+        logger.warning("No documents linked from the SSC pages")
         return results
 
     # Fixed path (not mkdtemp): agno's skip_if_exists hashes the file *path*, so a
     # random temp dir per run defeats dedup and re-embeds every document on restart.
     tmp_dir = Path(tempfile.gettempdir()) / "ssc_psych_pdfs"
     tmp_dir.mkdir(exist_ok=True)
-    logger.info(f"Downloading {len(doc_urls)} documents to {tmp_dir}")
+    logger.info(f"Downloading {len(document_urls)} documents to {tmp_dir}")
 
-    for doc_url in sorted(doc_urls):
-        parsed = urlparse(doc_url)
-        filename = Path(parsed.path).name
-
+    for doc_url in sorted(document_urls):
+        filename = Path(urlparse(doc_url).path).name
         if not filename:
             continue
 
-        # Distinct name from the page `response` above: that one is a plain Response, this
-        # one is Optional, and reusing the name makes the download's None-ness invisible.
-        download = _download_with_retry(session, doc_url)
+        download = _get_with_retry(session, doc_url)
         if download is None:
             continue
 
@@ -359,5 +323,23 @@ def scrape_ssc_downloads() -> list[dict]:
         results.append(item)
         logger.info(f"Downloaded: {filename} → {doc_url}")
 
-    logger.info(f"Downloaded {len(results)} documents from SSC Psychologie website")
     return results
+
+
+def scrape_ssc_site() -> tuple[list[dict], list[dict]]:
+    """Crawl the SSC Psychologie site and download the documents its pages link to.
+
+    Returns (pages, documents). Page records carry text_content and metadata with
+    source_type "web_page", source_url, page_title, language and content_hash; see
+    _download_documents for the document records.
+
+    Raises RuntimeError when the crawl finds no pages. The old scraper's start paths
+    returned 404 after the relaunch and it quietly ingested nothing for months.
+    """
+    session = _get_session()
+    pages, document_urls = _crawl_site(session)
+    if not pages:
+        raise RuntimeError(f"SSC crawl found no pages starting from {BASE_URL}; the site structure may have changed")
+    documents = _download_documents(session, document_urls)
+    logger.info(f"Scraped {len(pages)} pages and {len(documents)} documents from the SSC Psychologie website")
+    return pages, documents

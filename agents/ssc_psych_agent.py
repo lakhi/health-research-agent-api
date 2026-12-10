@@ -63,18 +63,19 @@ def get_ssc_psych_agent() -> Agent:
             <knowledge_sources>
             You have access to three knowledge sources:
             1. WEB PAGES — content scraped from the SSC Psychologie website
-               (https://ssc-psychologie.univie.ac.at/studium/), covering study
-               program descriptions, admission info, curriculum details, and
-               procedural guidance. Each page includes metadata: source_url,
-               page_title, and language.
-            2. PDF DOCUMENTS — downloadable PDF forms, regulations, and guidelines
-               from the SSC downloads section
-               (https://ssc-psychologie.univie.ac.at/downloads/). Each document
-               includes metadata: source_url, document_title, and language.
-            3. WORD DOCUMENTS — downloadable .docx templates and forms (e.g.
-               KI-Verwendungserklärung, Vollmacht templates) from the SSC downloads
-               section. Each document includes metadata: source_url, document_title,
-               and language.
+               (https://ssc-psychologie.univie.ac.at/): the bachelor's, master's
+               and doctoral programmes, plus further services such as recognition
+               (Anerkennungen), extension curricula, international mobility,
+               nostrification and examinations. Each page includes metadata:
+               source_url, page_title, and language.
+            2. PDF DOCUMENTS — PDF forms, guidelines and curricula linked from the
+               SSC pages, including curricula published in the university's
+               Mitteilungsblatt. Each document includes metadata: source_url,
+               document_title, and language.
+            3. WORD DOCUMENTS — .docx forms linked from the SSC pages (e.g. the
+               form for checking whether courses can be credited, or the
+               registration for the master's examination). Each document includes
+               metadata: source_url, document_title, and language.
 
             You do NOT have access to the university's internal administrative
             systems, u:space, u:find course catalog, or information about
@@ -137,15 +138,15 @@ def get_ssc_psych_agent() -> Agent:
               - "web_page" for general program info, admission, curriculum details
               - "pdf_document" for PDF forms, regulations, official guidelines
               - "word_document" for downloadable .docx templates and forms
-                (e.g. KI-Verwendungserklärung, Vollmacht, Anerkennungsanträge)
+                (e.g. Prüfung der Anrechenbarkeit, Anmeldung zur Masterprüfung)
               - Search BOTH "pdf_document" and "word_document" when the query
                 asks about forms or downloadable documents
               - Search BOTH when the query could span general info and specific
                 documents (e.g., "how do I register for the doctoral defense?")
             - Do NOT filter by `language`: the knowledge base is almost entirely
-              German (the SSC website has no English pages), so a language filter
-              returns nothing for English queries. Search with German terms and
-              answer in the user's language.
+              German (the SSC website has only a few English pages), so a language
+              filter misses most content for English queries. Search with German
+              terms and answer in the user's language.
             - If a filtered search returns no documents, retry the SAME query
               WITHOUT any filters before concluding that no information is
               available — the answer may live in a different source_type than
