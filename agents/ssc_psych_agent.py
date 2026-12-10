@@ -3,7 +3,7 @@ from textwrap import dedent
 
 from agno.agent import Agent
 from agno.db.in_memory import InMemoryDb
-from agno.models.azure import AzureOpenAI
+from agno.models.azure import AzureOpenAIResponses
 
 from agents.agent_types import AgentType
 from agents.llm_models import LLMModel
@@ -30,7 +30,20 @@ def get_ssc_psych_agent() -> Agent:
         id=AgentType.SSC_PSYCH_AGENT.id,
         name=AgentType.SSC_PSYCH_AGENT.name,
         # Model & Storage
-        model=AzureOpenAI(id=LLMModel.GPT_4_1, temperature=0.75),
+        # Responses API, not Chat Completions: Azure refuses function tools together
+        # with reasoning_effort on /chat/completions for GPT-6, and every answer needs
+        # the search tool. AZURE_OPENAI_ENDPOINT must therefore be the account's base
+        # URL; the id names the deployment. Low reasoning kept accuracy and cut 4 s;
+        # low verbosity cost accuracy (eval, Dec 2026, #52).
+        model=AzureOpenAIResponses(
+            id=LLMModel.GPT_6_1_SOL,
+            api_version="2025-04-01-preview",
+            reasoning_effort="low",
+            verbosity="medium",
+            is_reasoning_model=True,
+            # Nothing stored at Azure; agno replays the encrypted reasoning itself.
+            store=False,
+        ),
         # In-memory only: provides conversational context for follow-ups,
         # nothing persisted to Postgres/disk. Wiped on container restart.
         db=InMemoryDb(),
