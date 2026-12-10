@@ -21,7 +21,7 @@ dependencies = [
   "ddgs",
   "requests",
   "sentence-transformers",
-  "sqlalchemy",
+  "sqlalchemy[asyncio]",  # greenlet: agno.db.postgres imports sqlalchemy.ext.asyncio, which SQLAlchemy 2.1 refuses without it
 ]
 
 [project.optional-dependencies]
