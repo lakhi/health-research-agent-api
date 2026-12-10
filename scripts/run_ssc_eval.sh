@@ -14,7 +14,7 @@ export AGNO_TELEMETRY=false SSC_EVAL_RUNS=$RUNS SSC_EVAL_REASONING=$REASONING SS
 [ "$CASES" != "all" ] && export SSC_EVAL_CASES=$CASES
 OUT=results/ssc_model_comparison/$TAG; mkdir -p $OUT
 # Restore once; the processes below only check the chunk count.
-docker exec -i health-research-agent-api-pgvector-1 pg_restore -U ai -d ai --clean --if-exists < results/ssc_model_comparison/kb_snapshot_2026-12-10.dump || exit 1
+docker exec -i health-research-agent-api-pgvector-1 pg_restore -U ai -d ai --clean --if-exists --no-owner --no-privileges < results/ssc_model_comparison/kb_snapshot_2026-12-10.dump || exit 1
 pids=()
 for m in "$@"; do
   SSC_EVAL_MODELS=$m SSC_EVAL_TAG=$TAG/$m SSC_EVAL_RESTORE=0 .venv/bin/python -m pytest tests/evals/test_ssc_psych_eval.py \

@@ -374,6 +374,9 @@ def _restore_snapshot() -> int:
                     db_name,
                     "--clean",
                     "--if-exists",
+                    # Dumps from Azure assign the tables to roles that do not exist locally.
+                    "--no-owner",
+                    "--no-privileges",
                 ],
                 stdin=dump,
                 check=True,

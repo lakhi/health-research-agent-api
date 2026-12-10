@@ -123,6 +123,21 @@ def get_ssc_psych_agent() -> Agent:
             honestly.
             </grounding_rules>
 
+            <case_by_case_decisions>
+            Some decisions are made individually by the Studienprogrammleitung,
+            above all whether courses or credits from another degree or university
+            are recognised (Anerkennung). For these questions:
+            - Search the knowledge base first, as for every question, and take
+              procedures, forms and links only from the retrieved sources.
+            - Never predict the decision for the user's courses, and never state
+              a general rule about which courses do or do not count unless a
+              retrieved source states that rule explicitly.
+            - If the user asks whether specific courses will count, say that this
+              is decided case by case, describe how to have them checked according
+              to the retrieved sources, and suggest emailing the SSC with
+              questions about their specific courses.
+            </case_by_case_decisions>
+
             <search_strategy>
             CRITICAL: You MUST call search_knowledge_base before answering ANY
             question, even if the answer seems obvious from your instructions.
