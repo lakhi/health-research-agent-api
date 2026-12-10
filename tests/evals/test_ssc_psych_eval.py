@@ -23,6 +23,12 @@ What runs (all optional):
   SSC_EVAL_JUDGE=0                        skip the judge
   SSC_EVAL_TAG=phase_a                    output folder under results/ssc_model_comparison/ (default: a timestamp)
   SSC_EVAL_SNAPSHOT=<path>                knowledge-base dump to restore (default: the 10 Dec 2026 snapshot)
+  SSC_EVAL_VARIANT=stage1                 label for what is being compared (knowledge base, prompt version), kept
+                                          in the CSV and the summary
+  SSC_EVAL_PROMPT_FILE=<json>             replace the agent's description and instructions with those in the file,
+                                          e.g. the live production prompt read from GET /agents
+  SSC_EVAL_JUDGE=all                      judge every answer, including those that failed a must-pass check
+  SSC_EVAL_RUN_START=2                    number of the first run (default 1), so parallel processes can split runs
   SSC_EVAL_RESTORE=0                      skip the restore and only check the chunk count. For parallel runs:
                                           restore once, then start one process per model with this set.
 
@@ -64,7 +70,7 @@ API_VERSION = "2025-04-01-preview"
 RESULTS_ROOT = Path(__file__).resolve().parent.parent.parent / "results" / "ssc_model_comparison"
 DEFAULT_SNAPSHOT = RESULTS_ROOT / "kb_snapshot_2026-12-10.dump"
 # Chunk count of each known snapshot, checked after the restore.
-SNAPSHOT_CHUNKS = {"kb_snapshot_2026-12-10.dump": 432}
+SNAPSHOT_CHUNKS = {"kb_snapshot_2026-12-10.dump": 432, "kb_prod_old_2026-12-10.dump": 989}
 PGVECTOR_CONTAINER = os.getenv("SSC_EVAL_PG_CONTAINER", "health-research-agent-api-pgvector-1")
 
 
@@ -75,6 +81,7 @@ class ModelPrice:
 
 
 PRICES = {
+    "gpt-4.1": ModelPrice(2.20, 8.80),
     "gpt-6.1-sol": ModelPrice(2.40, 12.00),
     "gpt-6.2-sol": ModelPrice(2.40, 12.00),
     "gpt-6.1-terra": ModelPrice(1.20, 6.00),
@@ -84,6 +91,8 @@ PRICES = {
     "gpt-6.2-astra": ModelPrice(9.60, 48.00),
 }
 JUDGE_DEPLOYMENT = "gpt-6.2-astra"
+# Models run exactly as in production before the switch: Chat Completions with this temperature, no reasoning settings.
+BASELINE_TEMPERATURE = {"gpt-4.1": 0.75}
 # Judge scores below this count as a fail in the summary's pass rate.
 PASS_SCORE = 8.5
 
@@ -100,6 +109,10 @@ REASONING = os.getenv("SSC_EVAL_REASONING", "medium")
 VERBOSITY = os.getenv("SSC_EVAL_VERBOSITY", "medium")
 JUDGE_REASONING = os.getenv("SSC_EVAL_JUDGE_REASONING", "high")
 USE_JUDGE = os.getenv("SSC_EVAL_JUDGE", "1") != "0"
+JUDGE_ALL = os.getenv("SSC_EVAL_JUDGE") == "all"
+VARIANT = os.getenv("SSC_EVAL_VARIANT", "")
+PROMPT_FILE = os.getenv("SSC_EVAL_PROMPT_FILE")
+RUN_START = int(os.getenv("SSC_EVAL_RUN_START", "1"))
 TAG = os.getenv("SSC_EVAL_TAG") or datetime.now(timezone.utc).strftime("%Y%m%d_%H%M")
 RESULTS_DIR = RESULTS_ROOT / TAG
 CSV_PATH = RESULTS_DIR / "answers.csv"
@@ -174,8 +187,29 @@ def retrieved_source_urls(run: RunOutput) -> set[str]:
 # ─── Running the agent and the judge ──────────────────────────────────────────
 
 
+def _settings(deployment: str) -> tuple[str, str]:
+    """The (reasoning, verbosity) labels a model runs with."""
+    if deployment in BASELINE_TEMPERATURE:
+        return f"temperature {BASELINE_TEMPERATURE[deployment]}", "-"
+    return REASONING, VERBOSITY
+
+
 def _make_agent(deployment: str) -> Agent:
     agent = get_ssc_psych_agent()
+    if PROMPT_FILE:
+        prompt = json.loads(Path(PROMPT_FILE).read_text(encoding="utf-8"))
+        agent.description = prompt["description"]
+        agent.instructions = prompt["instructions"]
+    if deployment in BASELINE_TEMPERATURE:
+        agent.model = AzureOpenAI(
+            id=deployment,
+            azure_deployment=deployment,
+            azure_endpoint=os.environ["SSC_EVAL_AZURE_ENDPOINT"],
+            api_key=os.environ["SSC_EVAL_AZURE_API_KEY"],
+            api_version=API_VERSION,
+            temperature=BASELINE_TEMPERATURE[deployment],
+        )
+        return agent
     # Responses API, not Chat Completions: Azure refuses function tools together with reasoning_effort on
     # /chat/completions for GPT-6 ("use /v1/responses"), and every SSC answer needs the search tool.
     agent.model = AzureOpenAIResponses(
@@ -273,6 +307,7 @@ def _judge(case: SscCase, answers: list[str]) -> dict:
 
 CSV_FIELDS = [
     "timestamp",
+    "variant",
     "model",
     "reasoning",
     "verbosity",
@@ -384,7 +419,7 @@ def agents() -> dict[str, Agent]:
     return {deployment: _make_agent(deployment) for deployment in MODELS}
 
 
-_PARAMS = [(model, case, run) for model in MODELS for case in CASES for run in range(1, RUNS + 1)]
+_PARAMS = [(model, case, run) for model in MODELS for case in CASES for run in range(RUN_START, RUN_START + RUNS)]
 
 
 @pytest.mark.integration
@@ -395,8 +430,9 @@ def test_ssc_answer(agents: dict[str, Agent], model: str, case: SscCase, run: in
     row: dict = {
         "timestamp": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "model": model,
-        "reasoning": REASONING,
-        "verbosity": VERBOSITY,
+        "variant": VARIANT,
+        "reasoning": _settings(model)[0],
+        "verbosity": _settings(model)[1],
         "case_id": case.id,
         "core": case.core,
         "run": run,
@@ -447,7 +483,7 @@ def test_ssc_answer(agents: dict[str, Agent], model: str, case: SscCase, run: in
             }
         )
         # A failed must-pass check already decides the answer; judging it would only cost money.
-        if USE_JUDGE and row["must_pass"]:
+        if USE_JUDGE and (row["must_pass"] or JUDGE_ALL):
             row.update(_judge(case, answers))
     except Exception as e:
         row["error"] = f"{type(e).__name__}: {e}"
@@ -478,7 +514,7 @@ def write_summary(csv_paths: list[Path], out_dir: Path) -> None:
             rows += [r for r in csv.DictReader(f) if not r["error"]]
     groups: dict[tuple[str, str, str], list[dict]] = defaultdict(list)
     for r in rows:
-        groups[(r["model"], r["reasoning"], r["verbosity"])].append(r)
+        groups[(r.get("variant", ""), r["model"], r["reasoning"], r["verbosity"])].append(r)
 
     lines = [
         "# SSC Psychologie eval",
@@ -486,18 +522,19 @@ def write_summary(csv_paths: list[Path], out_dir: Path) -> None:
         f"Generated {datetime.now(timezone.utc):%Y-%m-%d %H:%M} UTC · judge {JUDGE_DEPLOYMENT} "
         f"(reasoning {JUDGE_REASONING}) · api-version {API_VERSION}",
         "",
-        "| Model | Reasoning | Verbosity | Answers | Must-pass | Judge mean, core | Judge mean, all | "
+        "| Variant | Model | Reasoning | Verbosity | Answers | Must-pass | Judge mean, core | Judge mean, all | "
         f"Judged ≥ {PASS_SCORE} | Median s | p90 s | Median s to 1st token | Median words | $/answer | Judge $ |",
-        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
-    for (model, reasoning, verbosity), group in sorted(groups.items()):
+    for (variant, model, reasoning, verbosity), group in sorted(groups.items()):
         passed = [r for r in group if r["must_pass"] == "True"]
-        scores = [float(r["judge_score"]) for r in passed if r["judge_score"]]
-        core_scores = [float(r["judge_score"]) for r in passed if r["judge_score"] and r["core"] == "True"]
+        # Every judged answer: normally only those that passed, with SSC_EVAL_JUDGE=all the rest as well.
+        scores = [float(r["judge_score"]) for r in group if r["judge_score"]]
+        core_scores = [float(r["judge_score"]) for r in group if r["judge_score"] and r["core"] == "True"]
         totals = [float(r["total_s"]) for r in group]
         ttfts = [float(r["ttft_s"]) for r in group if r["ttft_s"]]
         lines.append(
-            f"| {model} | {reasoning} | {verbosity} | {len(group)} | {len(passed)}/{len(group)} | "
+            f"| {variant or '-'} | {model} | {reasoning} | {verbosity} | {len(group)} | {len(passed)}/{len(group)} | "
             f"{statistics.mean(core_scores) if core_scores else float('nan'):.2f} | "
             f"{statistics.mean(scores) if scores else float('nan'):.2f} | "
             f"{sum(s >= PASS_SCORE for s in scores)}/{len(group)} | {_median(totals):.1f} | {_p90(totals):.1f} | "
@@ -509,7 +546,7 @@ def write_summary(csv_paths: list[Path], out_dir: Path) -> None:
     lines += ["", "## Failed must-pass checks", ""]
     check_names = ["search_called", "queries_intact", "citations_from_sources", "links_load", "language_ok"]
     failures = [
-        f"- {r['model']} ({r['reasoning']}/{r['verbosity']}) {r['case_id']} r{r['run']}: "
+        f"- {r.get('variant') or '-'} · {r['model']} ({r['reasoning']}/{r['verbosity']}) {r['case_id']} r{r['run']}: "
         + ", ".join(name for name in check_names if r[name] != "True")
         + (f" · disallowed {r['disallowed_urls']}" if r["citations_from_sources"] != "True" else "")
         for r in rows
@@ -519,16 +556,16 @@ def write_summary(csv_paths: list[Path], out_dir: Path) -> None:
 
     lines += ["", "## Judge score per case (mean over runs)", ""]
     case_ids = [c.id for c in SSC_CASES if any(r["case_id"] == c.id for r in rows)]
-    lines.append("| Model | Settings | " + " | ".join(case_ids) + " |")
-    lines.append("|---|---|" + "---|" * len(case_ids))
-    for (model, reasoning, verbosity), group in sorted(groups.items()):
+    lines.append("| Variant | Model | Settings | " + " | ".join(case_ids) + " |")
+    lines.append("|---|---|---|" + "---|" * len(case_ids))
+    for (variant, model, reasoning, verbosity), group in sorted(groups.items()):
         cells = []
         for case_id in case_ids:
             scores = [float(r["judge_score"]) for r in group if r["case_id"] == case_id and r["judge_score"]]
             fails = sum(1 for r in group if r["case_id"] == case_id and r["must_pass"] != "True")
             cell = f"{statistics.mean(scores):.1f}" if scores else "–"
             cells.append(cell + (f" ({fails}✗)" if fails else ""))
-        lines.append(f"| {model} | {reasoning}/{verbosity} | " + " | ".join(cells) + " |")
+        lines.append(f"| {variant or '-'} | {model} | {reasoning}/{verbosity} | " + " | ".join(cells) + " |")
 
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "summary.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
