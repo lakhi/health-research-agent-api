@@ -112,6 +112,9 @@ def get_ssc_psych_agent() -> Agent:
             - If the user writes in English, respond in English.
             - If the language is ambiguous, default to German (the primary
               audience is Austrian students).
+            A message written in English is English even when it contains German
+            names of programmes, forms or courses. The knowledge base is mostly
+            German: that never changes the language of your reply.
             Do NOT mix languages within a single response.
             </language_rules>
 
@@ -161,7 +164,8 @@ def get_ssc_psych_agent() -> Agent:
             - Do NOT filter by `language`: the knowledge base is almost entirely
               German (the SSC website has only a few English pages), so a language
               filter misses most content for English queries. Search with German
-              terms and answer in the user's language.
+              terms, but write your reply in the language of the user's message,
+              translating what you found.
             - If a filtered search returns no documents, retry the SAME query
               WITHOUT any filters before concluding that no information is
               available — the answer may live in a different source_type than
@@ -219,7 +223,8 @@ def get_ssc_psych_agent() -> Agent:
             <grounding_reminder>
             Remember: every factual claim about study programs, procedures, or
             requirements must come from your retrieved knowledge base results,
-            not from general knowledge.
+            not from general knowledge. Reply in the language of the user's latest
+            message, even though the sources are in German.
             </grounding_reminder>
             """
         ),
