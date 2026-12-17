@@ -19,8 +19,8 @@ so pausing one project while unpausing another in the same run is supported.
 | Project | Subscription | RG | API app | UI app | Scheduled job | Database |
 |---|---|---|---|---|---|---|
 | `hex-gig` | `444c1e5c-ac0d-4420-94ea-d4a5414d20e1` | `healthsociety` | `hex-gig-agent-api` | `hex-gig-agent-ui` | `hex-gig-knowledge-sync` | `hex-gig-postgres-db` (**dedicated**) |
-| `vax-study` | `44365843-c70c-4844-a430-ad0193819039` | `vax-study` | `marhinovirus-api` | `marhinovirus-infobot` | — | `vax-db` in RG `vax-study` (**shared**) |
-| `ssc-psych` | `44365843-c70c-4844-a430-ad0193819039` | `ssc-psych-test` | `ssc-psych-api` | `ssc-psych-chatbot-ui` | — | logical DB `ssc_psych` on the same `vax-db` (**shared**) |
+| `vax-study` | `44365843-c70c-4844-a430-ad0193819039` | `vax-study` | `marhinovirus-api` | `marhinovirus-infobot` | — | none — `vax-db` deleted 17 Dec 2026 |
+| `ssc-psych` | `44365843-c70c-4844-a430-ad0193819039` | `ssc-psych-test` | `ssc-psych-api` | `ssc-psych-chatbot-ui` | — | none — `vax-db` deleted 17 Dec 2026 |
 
 Replica targets — paused is `0/1` for every app; running differs per project:
 
@@ -32,9 +32,15 @@ Replica targets — paused is `0/1` for every app; running differs per project:
 
 `hex-gig-knowledge-sync` cron: `0 12 * * *` when running, `0 0 31 2 *` (Feb 31st — never fires) when paused.
 
-> **`vax-db` is shared by vax-study and ssc-psych.** It must never be stopped while either of them
-> is running. See [Shared-database rules](#shared-database-rules) — this is the one piece of logic
-> that cannot be decided per project.
+> **`vax-db` was deleted on 17 Dec 2026**, after final dumps of both its databases (local, gitignored:
+> `results/vax_db_final_dump_2026-12-17/`). vax-study is finished, and the old ssc-psych stack in
+> `ssc-psych-test` waits for decommissioning. Neither has a database any more: **pause them only, never
+> unpause them** — their apps would start and fail on every request.
+>
+> ssc-psych moves to `ssc_chatbot_rg` (socialeconpsy) in Step 9 of #52, which waits for the SSC to finish
+> its website. Its database will then be on `hex-gig-postgres-db`, shared with hex-gig, and this registry,
+> the shared-database rules and `keep-paused-postgres.yml` must be updated before the server is stopped
+> for either project.
 
 ## Procedure
 
@@ -49,7 +55,7 @@ Always pass `--subscription` explicitly on every command rather than relying on 
 
 ### Step 1 — Detect current state
 
-Four reads, run in parallel:
+Three reads, run in parallel:
 
 ```bash
 # Container Apps in both subscriptions
@@ -59,12 +65,10 @@ az containerapp list --subscription 444c1e5c-ac0d-4420-94ea-d4a5414d20e1 \
 az containerapp list --subscription 44365843-c70c-4844-a430-ad0193819039 \
   --query "[].{name:name,rg:resourceGroup,min:properties.template.scale.minReplicas,max:properties.template.scale.maxReplicas}" -o table
 
-# Both PostgreSQL servers
+# The remaining PostgreSQL server
 az postgres flexible-server show --name hex-gig-postgres-db --resource-group healthsociety \
   --subscription 444c1e5c-ac0d-4420-94ea-d4a5414d20e1 --query "state" -o tsv
 
-az postgres flexible-server show --name vax-db --resource-group vax-study \
-  --subscription 44365843-c70c-4844-a430-ad0193819039 --query "state" -o tsv
 ```
 
 Optionally confirm the hex-gig job cron:
@@ -76,8 +80,8 @@ az containerapp job show --name hex-gig-knowledge-sync --resource-group healthso
 ```
 
 **Per-project state is read from the API Container App's `minReplicas`** — `0` means paused,
-`≥1` means running. Do *not* use PostgreSQL state as the per-project signal: `vax-db` is shared,
-so it cannot answer a question about a single project.
+`≥1` means running. Do *not* use PostgreSQL state as the per-project signal: once ssc-psych shares
+`hex-gig-postgres-db`, the server cannot answer a question about a single project.
 
 **Report drift rather than silently fixing it.** Flag, and mention in the final report, any of:
 
@@ -104,11 +108,11 @@ detected state and each description naming the concrete resulting action:
     },
     {
       "label": "vax-study — running",
-      "description": "Will PAUSE: marhinovirus-api + marhinovirus-infobot to 0/1. vax-db stops only if ssc-psych also ends up paused."
+      "description": "Will PAUSE: marhinovirus-api + marhinovirus-infobot to 0/1."
     },
     {
-      "label": "ssc-psych — paused",
-      "description": "Will UNPAUSE: vax-db started first, then ssc-psych-api + ssc-psych-chatbot-ui to 1/2."
+      "label": "ssc-psych — running",
+      "description": "Will PAUSE: ssc-psych-api + ssc-psych-chatbot-ui to 0/1."
     }
   ]
 }
@@ -159,32 +163,10 @@ Container App updates for different projects are independent and may run in para
 
 ### Shared-database rules
 
-`vax-db` is resolved **once per run**, after computing the *projected* post-toggle state of both
-tenants — that is, the state each of vax-study and ssc-psych will be in once the selected toggles
-are applied, whether or not that project was selected this run.
-
-"Projected paused" therefore covers **both** cases equally, and the skill must not distinguish them:
-
-- the project was **already paused** before this run and was not selected, and
-- the project **was selected** this run and is being paused now.
-
-So selecting only ssc-psych to pause, when vax-study is already paused, **stops `vax-db`** — no
-second run or extra confirmation needed. Stopping it is automatic whenever the ref-count reaches
-zero, by whichever combination of the two.
-
-| Projected vax-study | Projected ssc-psych | Action on `vax-db` |
-|---|---|---|
-| paused | paused | **Stop** it — automatically, however each tenant reached "paused" |
-| running | anything | **Start** it if currently `Stopped`, before scaling apps up |
-| anything | running | **Start** it if currently `Stopped`, before scaling apps up |
-
-When the database is deliberately left running because the other tenant is still up, **say so in
-the report** — otherwise the user will expect full savings and not get them:
-
-> `vax-db` left running — ssc-psych is still active on it. Pausing vax-study alone saves its
-> Container App spend (~€13/month) but not the database (~€14/month).
-
-`hex-gig-postgres-db` is dedicated and needs none of this: stop it whenever hex-gig is paused.
+None at the moment. `vax-db`, the server vax-study and ssc-psych shared, was deleted on 17 Dec 2026,
+and `hex-gig-postgres-db` has a single tenant until ssc-psych moves onto it (Step 9 of #52). Then it
+is ref-counted: stop it only when both hex-gig and ssc-psych are projected paused, and start it
+before scaling either up.
 
 ### Step 4 — Verify
 
@@ -199,43 +181,18 @@ then:
 
 - what state each project was in and what action was taken
 - any drift detected in Step 1
-- the `vax-db` decision and its reason, whenever it was left running or shared-stopped
 - on unpause: PostgreSQL needs ~2 minutes to become fully `Ready`; the apps will serve once it is
 - estimated cost effect, using the measured figures in [Cost Context](#cost-context)
 
-### The re-pause deadline line (mandatory)
+### No re-pause deadline any more
 
-Whenever a run leaves **`vax-db` stopped**, the **very last line of the report** must state the date
-by which the skill has to be re-run to keep it paused. There is no automation for `vax-db` yet (see
-[The 7-Day PostgreSQL Auto-Restart](#the-7-day-postgresql-auto-restart)), so this line is the only
-thing standing between a paused stack and silently resumed billing.
-
-Compute the dates from the day the server was stopped:
-
-```bash
-echo "auto-restart on/around: $(date -u -v+7d +%Y-%m-%d)"
-echo "re-run this skill by:   $(date -u -v+6d +%Y-%m-%d)"
-```
-
-Emit it as the final line, visually separated so it is not lost in the report body:
-
-```
-⏰ RE-PAUSE DEADLINE — vax-db auto-restarts on or around 2026-08-19.
-   Re-run /pause-unpause-chatbots-azure by 2026-08-18 to keep it paused (~€13.72/month at stake).
-```
-
-Rules for this line:
-
-- Include it **only** when `vax-db` ends the run `Stopped`. If it was left running because a tenant
-  is still active, there is no deadline — say that instead.
-- `hex-gig-postgres-db` never needs this line: the `keep-paused-postgres.yml` workflow re-stops it
-  automatically every 6 days. Do not imply hex-gig needs manual attention.
-- Once `AZURE_CREDENTIALS_VAXCOMMUNICATION` exists, `vax-db` becomes automated too and this line
-  should be dropped from the skill.
+Runs that stopped `vax-db` used to end with a re-pause deadline, because nothing re-stopped it after
+Azure's 7-day auto-restart. The server was deleted on 17 Dec 2026, so no run needs that line.
+`hex-gig-postgres-db` is re-stopped by `keep-paused-postgres.yml`.
 
 ## Decision Rules
 
-- Never stop `vax-db` while either vax-study or ssc-psych is projected to be running.
+- Never unpause vax-study or the old ssc-psych stack in `ssc-psych-test`: neither has a database since 17 Dec 2026.
 - Never act on a PostgreSQL server in `Starting`, `Stopping`, or `Updating` state — skip that
   database, report it, and still apply the Container App changes for the selected projects.
 - On unpause, start PostgreSQL before scaling apps up; the apps come up fast and will retry until
@@ -268,6 +225,8 @@ extension — use the REST API directly).
 | ACR (`vaxacr` + `sscpsychacr`) | 7.08 | ❌ storage, always billed |
 
 - **Both paused**: residual ~€7.08/month (ACR only) — a saving of ~**€47/month (~87%)**.
+- **Since 17 Dec 2026**: both stacks are paused and `vax-db` is deleted, so only the two ACRs and the
+  log workspaces still bill (about €7/month), until the stacks are decommissioned.
 - **vax-study alone paused**: saves ~€13/month of Container Apps plus most Azure OpenAI usage;
   `vax-db` keeps billing because ssc-psych still needs it.
 - **ssc-psych alone paused**: saves ~€12/month of Container Apps; `vax-db` keeps billing.
@@ -284,31 +243,4 @@ finds `Ready` that should be paused, so a stack stays paused indefinitely once t
 paused it. Trigger it manually from the GitHub Actions UI only to force an immediate check.
 
 - **`hex-gig-postgres-db`** — fully automated via the `AZURE_CREDENTIALS_SOCIALECONPSY` secret.
-- **`vax-db`** — the workflow job exists and is ref-count-aware (it re-stops the server only when
-  *both* `marhinovirus-api` and `ssc-psych-api` sit at `minReplicas: 0`), but it is gated on an
-  `AZURE_CREDENTIALS_VAXCOMMUNICATION` secret that **does not exist yet** and skips until it does.
-
-  Creating it needs a service principal, which requires `Microsoft.Authorization/roleAssignments/write`
-  on the `vaxcommunication` subscription. That permission is currently **not held** — the account has
-  Contributor there, but not `User Access Administrator` (which it does hold on `socialeconpsy`,
-  which is why hex-gig's automation exists and vax's does not). Until an Azure admin grants it,
-  **a paused `vax-db` will silently restart itself after ~7 days** and quietly resume billing.
-  Re-run this skill to re-pause it. This is why every run that leaves `vax-db` stopped must end with
-  the [re-pause deadline line](#the-re-pause-deadline-line-mandatory).
-
-  Once the permission is granted:
-
-  ```bash
-  az ad sp create-for-rbac --name keep-vax-db-paused --role Contributor \
-    --scopes /subscriptions/44365843-c70c-4844-a430-ad0193819039/resourceGroups/vax-study/providers/Microsoft.DBforPostgreSQL/flexibleServers/vax-db \
-    --sdk-auth > sp.json
-  # Reader on the two API apps so the job can evaluate the ref-count
-  APP_ID=$(jq -r .clientId sp.json)
-  az role assignment create --assignee "$APP_ID" --role Reader \
-    --scope /subscriptions/44365843-c70c-4844-a430-ad0193819039/resourceGroups/vax-study/providers/Microsoft.App/containerapps/marhinovirus-api
-  az role assignment create --assignee "$APP_ID" --role Reader \
-    --scope /subscriptions/44365843-c70c-4844-a430-ad0193819039/resourceGroups/ssc-psych-test/providers/Microsoft.App/containerapps/ssc-psych-api
-  gh secret set AZURE_CREDENTIALS_VAXCOMMUNICATION < sp.json && rm -f sp.json
-  ```
-
-  `sp.json` holds a client secret — never print it, and delete it as shown.
+- **`vax-db`** — deleted on 17 Dec 2026; the workflow's job for it was removed with it.

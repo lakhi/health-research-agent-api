@@ -6,6 +6,10 @@
 # See the Cost Context section of .claude/skills/pause-unpause-chatbots-azure/SKILL.md for why.
 #
 # Can also be triggered manually from the GitHub Actions UI at any time.
+#
+# vax-db (vax-study and the old ssc-psych) was deleted on 17 Dec 2026, so only hex-gig's server is
+# left. When SSC moves onto hex-gig-postgres-db (Step 9 of #52), this job must also check that
+# ssc-psych-api in ssc_chatbot_rg is paused before stopping the shared server.
 
 name: Keep PostgreSQL servers paused
 
@@ -68,80 +72,6 @@ jobs:
             az postgres flexible-server stop \
               --name hex-gig-postgres-db \
               --resource-group healthsociety \
-              --subscription "$SUBSCRIPTION"
-            echo "Stopped."
-          else
-            echo "Already stopped — no action."
-          fi
-
-  # vax-db is SHARED by vax-study (marhinovirus-api) and ssc-psych (ssc-psych-api), so the server's
-  # own state says nothing about whether it should be paused. Re-stop it only when BOTH tenants are
-  # scaled to zero — otherwise this job would kill the database out from under a live chatbot.
-  stop-vax-db:
-    name: vax-db (shared — ref-counted)
-    runs-on: ubuntu-latest
-    env:
-      SUBSCRIPTION: 44365843-c70c-4844-a430-ad0193819039
-    steps:
-      # The `secrets` context is not available in job- or step-level `if:` conditions, so the
-      # presence check has to happen inside a step and be exported as an output.
-      - name: Check for vaxcommunication credentials
-        id: creds
-        env:
-          AZURE_CREDENTIALS_VAXCOMMUNICATION: ${{ secrets.AZURE_CREDENTIALS_VAXCOMMUNICATION }}
-        run: |
-          if [ -n "$AZURE_CREDENTIALS_VAXCOMMUNICATION" ]; then
-            echo "configured=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "configured=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::AZURE_CREDENTIALS_VAXCOMMUNICATION is not set — skipping vax-db." \
-                 "A paused vax-db will auto-restart after ~7 days until this secret exists." \
-                 "Setup steps are in .claude/skills/pause-unpause-chatbots-azure/SKILL.md."
-          fi
-
-      - name: Azure login
-        if: steps.creds.outputs.configured == 'true'
-        uses: azure/login@v2
-        with:
-          creds: ${{ secrets.AZURE_CREDENTIALS_VAXCOMMUNICATION }}
-
-      - name: Stop vax-db if both tenants are paused
-        if: steps.creds.outputs.configured == 'true'
-        run: |
-          set -euo pipefail
-          az config set extension.use_dynamic_install=yes_without_prompt --only-show-errors
-
-          # An unset minReplicas comes back empty; treat anything non-zero OR unreadable as
-          # "running" so an API hiccup can never cause us to stop a live database.
-          read_min() {
-            local name=$1 rg=$2 min
-            min=$(az containerapp show --name "$name" --resource-group "$rg" \
-              --subscription "$SUBSCRIPTION" \
-              --query "properties.template.scale.minReplicas" -o tsv 2>/dev/null) || min=""
-            [ -n "$min" ] && [ "$min" != "null" ] || min="1"
-            echo "$min"
-          }
-
-          VAX_MIN=$(read_min marhinovirus-api vax-study)
-          SSC_MIN=$(read_min ssc-psych-api ssc-psych-test)
-          echo "marhinovirus-api minReplicas: $VAX_MIN"
-          echo "ssc-psych-api    minReplicas: $SSC_MIN"
-
-          if [ "$VAX_MIN" != "0" ] || [ "$SSC_MIN" != "0" ]; then
-            echo "At least one tenant is still running — leaving vax-db up."
-            exit 0
-          fi
-
-          STATE=$(az postgres flexible-server show \
-            --name vax-db \
-            --resource-group vax-study \
-            --subscription "$SUBSCRIPTION" \
-            --query "state" -o tsv)
-          echo "Both tenants paused. vax-db current state: $STATE"
-          if [ "$STATE" = "Ready" ]; then
-            az postgres flexible-server stop \
-              --name vax-db \
-              --resource-group vax-study \
               --subscription "$SUBSCRIPTION"
             echo "Stopped."
           else
