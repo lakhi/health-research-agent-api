@@ -19,9 +19,20 @@ from services.ssc_web_scraper import (
     _extract_page_title,
     _is_document_url,
     _is_site_page,
+    _text_language,
 )
 
 SITE = "https://ssc-psychologie.univie.ac.at"
+
+
+def _docx_bytes(text: str) -> bytes:
+    import docx
+
+    document = docx.Document()
+    document.add_paragraph(text)
+    buf = BytesIO()
+    document.save(buf)
+    return buf.getvalue()
 
 
 def _pdf_bytes(user_password: str | None = None) -> bytes:
@@ -167,9 +178,17 @@ class _FakeSite:
             </main></body></html>""",
     }
 
-    def __init__(self, pdf_overrides: dict[str, bytes] | None = None, down: bool = False):
+    def __init__(
+        self,
+        pdf_overrides: dict[str, bytes] | None = None,
+        down: bool = False,
+        file_overrides: dict[str, bytes] | None = None,
+    ):
         self.pdf_overrides = pdf_overrides or {}
+        # Keyed by URL path, for files that share a name but not their content.
+        self.file_overrides = file_overrides or {}
         self.down = down
+        self.pages = dict(self.PAGES)
         self.requested: list[str] = []
 
     def get(self, url, timeout=None):
@@ -180,17 +199,20 @@ class _FakeSite:
         if url.lower().endswith((".pdf", ".docx")):
             response.headers = {"content-type": "application/octet-stream"}
             filename = url.rsplit("/", 1)[-1]
-            if filename in self.pdf_overrides:
+            if path in self.file_overrides:
+                response.content = self.file_overrides[path]
+            elif filename in self.pdf_overrides:
                 response.content = self.pdf_overrides[filename]
             elif filename.lower().endswith(".pdf"):
                 response.content = _pdf_bytes()
             else:
                 response.content = b"fake docx bytes"
-        elif self.down or path not in self.PAGES:
-            response.raise_for_status.side_effect = requests.HTTPError("404 Not Found")
+        elif self.down or path not in self.pages:
+            response.status_code = 404
+            response.raise_for_status.side_effect = requests.HTTPError("404 Not Found", response=response)
         else:
             response.headers = {"content-type": "text/html; charset=utf-8"}
-            response.text = self.PAGES[path]
+            response.text = self.pages[path]
         return response
 
     def session(self):
@@ -203,11 +225,15 @@ class _FakeSite:
 class TestScrapeSite:
     """The whole-site crawl and the document downloads (mocked HTTP)."""
 
-    def _scrape(self, site: _FakeSite):
-        from services.ssc_web_scraper import scrape_ssc_site
+    def _crawl(self, site: _FakeSite):
+        from services.ssc_web_scraper import crawl_ssc_site
 
         with patch("services.ssc_web_scraper._get_session", return_value=site.session()):
-            return scrape_ssc_site()
+            return crawl_ssc_site()
+
+    def _scrape(self, site: _FakeSite):
+        crawl = self._crawl(site)
+        return crawl.pages, crawl.documents
 
     def test_pages_are_found_through_menus_and_the_sitemap(self, mock_sleep):
         pages, _ = self._scrape(_FakeSite())
@@ -327,6 +353,109 @@ class TestScrapeSite:
         assert "path" in item
         assert PdfReader(str(item["path"])).is_encrypted is False
 
+    def test_a_complete_crawl_reports_nothing_unreachable(self, mock_sleep):
+        assert self._crawl(_FakeSite()).unreachable == set()
+
+    def test_a_page_that_is_gone_is_not_unreachable(self, mock_sleep):
+        """A 404 means the page left the site, which the sync may act on; it is not retried."""
+        site = _FakeSite()
+        site.pages["/en/"] += '<a href="/removed-page">Old link</a>'
+        crawl = self._crawl(site)
+        assert crawl.unreachable == set()
+        assert site.requested.count(f"{SITE}/removed-page") == 1
+
+    def test_a_page_that_keeps_failing_is_unreachable(self, mock_sleep):
+        """An aborted connection on every retry says nothing about whether the page still exists."""
+        site = _FakeSite()
+        real_get = site.get
+
+        def broken_get(url, timeout=None):
+            if url.endswith("/weitere-services/anerkennungen"):
+                raise requests.ConnectionError("Remote end closed connection without response")
+            return real_get(url, timeout=timeout)
+
+        site.get = broken_get  # type: ignore[method-assign]
+        crawl = self._crawl(site)
+        assert crawl.unreachable == {f"{SITE}/weitere-services/anerkennungen"}
+
+    def test_a_file_that_keeps_failing_is_unreachable(self, mock_sleep):
+        site = _FakeSite()
+        real_get = site.get
+
+        def broken_get(url, timeout=None):
+            if url.endswith("Guidelines.pdf"):
+                raise requests.Timeout("read timed out")
+            return real_get(url, timeout=timeout)
+
+        site.get = broken_get  # type: ignore[method-assign]
+        crawl = self._crawl(site)
+        assert {url.rsplit("/", 1)[-1] for url in crawl.unreachable} == {"Guidelines.pdf"}
+
+    def test_files_with_the_same_name_in_different_folders_stay_apart(self, mock_sleep):
+        """The old site had a bachelor and a master '2_Leitfaden_…' under one name; the second
+        download used to overwrite the first before either was read."""
+        bachelor = "/fileadmin/user_upload/ssc-psychologie/Bachelor/Leitfaden.docx"
+        master = "/fileadmin/user_upload/ssc-psychologie/Master/Leitfaden.docx"
+        site = _FakeSite(file_overrides={bachelor: b"bachelor version", master: b"master version"})
+        site.pages["/en/"] += f'<a href="{bachelor}">B</a><a href="{master}">M</a>'
+        _, docs = self._scrape(site)
+        by_url = {d["metadata"]["source_url"]: d for d in docs}
+        assert by_url[f"{SITE}{bachelor}"]["path"].read_bytes() == b"bachelor version"
+        assert by_url[f"{SITE}{master}"]["path"].read_bytes() == b"master version"
+        assert by_url[f"{SITE}{bachelor}"]["sha256"] != by_url[f"{SITE}{master}"]["sha256"]
+
+    def test_document_language_comes_from_its_text_not_its_name(self, mock_sleep):
+        """The old rule read any name ending in 'e.docx' as English, e.g. '…_DE.docx'."""
+        german = "/fileadmin/user_upload/ssc-psychologie/Aufnahme_als_Praktikumsstelle_DE.docx"
+        english = "/fileadmin/user_upload/ssc-psychologie/Information_for_external_reviewers.docx"
+        site = _FakeSite(
+            file_overrides={
+                german: _docx_bytes(
+                    "Die Praktikumsstelle bestätigt, dass die Studierende das Praktikum mit der Betreuung absolviert."
+                ),
+                english: _docx_bytes("This information is for the external reviewers of the thesis and the defense."),
+            }
+        )
+        site.pages["/en/"] += f'<a href="{german}">DE</a><a href="{english}">EN</a>'
+        _, docs = self._scrape(site)
+        by_url = {d["metadata"]["source_url"]: d for d in docs}
+        assert by_url[f"{SITE}{german}"]["metadata"]["language"] == "de"
+        assert by_url[f"{SITE}{english}"]["metadata"]["language"] == "en"
+
+    def test_is_url_gone_tells_gone_from_online_from_unreachable(self, mock_sleep):
+        from services.ssc_web_scraper import is_url_gone
+
+        site = _FakeSite()
+        real_get = site.get
+
+        def get(url, timeout=None):
+            if url.endswith("/flaky"):
+                raise requests.ConnectionError("Remote end closed connection without response")
+            return real_get(url, timeout=timeout)
+
+        site.get = get  # type: ignore[method-assign]
+        with patch("services.ssc_web_scraper._get_session", return_value=site.session()):
+            assert is_url_gone(f"{SITE}/removed-page") is True
+            assert is_url_gone(f"{SITE}/weitere-services/anerkennungen") is False
+            assert is_url_gone(f"{SITE}/flaky") is None
+
+
+class TestTextLanguage:
+    def test_german_text(self):
+        assert _text_language("Der Antrag ist mit dem Formular an das SSC zu senden, nicht per Post.") == "de"
+
+    def test_english_text(self):
+        assert _text_language("Send the form to the SSC and attach your transcript of records.") == "en"
+
+    def test_bilingual_form_counts_as_german(self):
+        assert (
+            _text_language("Name / name: Datum der Prüfung und die Unterschrift / date of the exam and signature")
+            == "de"
+        )
+
+    def test_no_text_defaults_to_german(self):
+        assert _text_language("") == "de"
+
 
 class TestNonEmptyReaders:
     """Blank documents (image-only pages, empty chunks) 400 against the Azure
@@ -334,7 +463,7 @@ class TestNonEmptyReaders:
     must drop them before upsert."""
 
     def test_blank_pdf_page_produces_no_documents(self, tmp_path):
-        from api.project_configs.ssc_psych_config import NonEmptyPDFReader
+        from knowledge_base.ssc_psych_knowledge_base import NonEmptyPDFReader
 
         pdf_path = tmp_path / "blank.pdf"
         pdf_path.write_bytes(_pdf_bytes())

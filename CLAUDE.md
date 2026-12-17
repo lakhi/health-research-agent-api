@@ -24,9 +24,10 @@ docker compose up -d                          # recommended
 uvicorn api.main:app --reload                 # local without Docker
 ```
 
-### Load / sync HeX knowledge
+### Load / sync HeX and SSC knowledge
 ```bash
 docker compose run --rm api python -m scripts.sync_hex_gig_knowledge   # local; Azure: job hex-gig-knowledge-sync
+docker compose run --rm api python -m scripts.sync_ssc_psych_knowledge # local; Azure: job ssc-psych-knowledge-sync (from Step 9 of #52)
 ```
 
 ### Test
@@ -37,7 +38,7 @@ pytest tests/ -v -m "not integration"   # plain pytest also runs the evals, whic
 ## Architecture
 
 ### Knowledge / RAG
-Knowledge ingestion, pgvector layout and the agno v3 hashing gotcha: see `knowledge_base/CLAUDE.md`. HeX ingestion runs only in the `hex-gig-knowledge-sync` job, so the API loads no HeX knowledge at startup; VAX and SSC-PSYCH still load theirs in `load_knowledge()` at startup. Changing an SSC scraper's metadata re-embeds every page and leaves the old rows as duplicates (agno v3 hashes metadata) — drop and reload instead.
+Knowledge ingestion, pgvector layout and the agno v3 hashing gotcha: see `knowledge_base/CLAUDE.md`. HeX and SSC-PSYCH ingestion runs only in their sync jobs (`hex-gig-knowledge-sync`, `ssc-psych-knowledge-sync`), so the API loads no knowledge for them at startup; VAX still loads its own in `load_knowledge()`.
 
 ### Budget enforcement
 `services/budget_service.py` enforces a daily EUR spend limit per deployment. Timezone is `Europe/Vienna`. Applies to projects with budget env vars configured (HeX-GiG, SSC-PSYCH).

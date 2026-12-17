@@ -12,12 +12,15 @@ static HTML).
 
 import hashlib
 import logging
+import re
 import tempfile
 import time
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 from urllib.parse import urljoin, urlparse
 
+import docx
 import requests
 from bs4 import BeautifulSoup, Tag
 from pypdf import PdfReader, PdfWriter
@@ -40,6 +43,27 @@ REQUEST_DELAY_SECONDS = 0.5
 REQUEST_TIMEOUT_SECONDS = 30
 DOWNLOAD_RETRY_ATTEMPTS = 3
 USER_AGENT = "UniVie-SSC-Psych-Agent/1.0 (research chatbot; +https://ssc-psychologie.univie.ac.at/)"
+# A page or file answering with these is gone; anything else that fails may only be unreachable.
+GONE_STATUS_CODES = frozenset({404, 410})
+
+# Function words for telling a document's language from its text. Bilingual forms count as German,
+# the site's main language.
+_GERMAN_WORDS = frozenset(
+    "der die das und ist nicht mit für zu eine ein den von im auf sie werden bei oder des als".split()
+)
+_ENGLISH_WORDS = frozenset("the and of to is for with be on are this you your or by an as at from".split())
+
+
+@dataclass
+class SiteCrawl:
+    """One crawl of the SSC site: the page records, the document records, and what could not be reached."""
+
+    pages: list[dict]
+    documents: list[dict]
+    # URLs that failed for a reason other than 404/410 after every retry (aborted connections,
+    # timeouts, server errors). The page or file may still exist, and links on an unreachable page
+    # were never seen, so a sync must not treat anything missing from this crawl as removed.
+    unreachable: set[str] = field(default_factory=set)
 
 
 def _get_session() -> requests.Session:
@@ -49,8 +73,12 @@ def _get_session() -> requests.Session:
     return session
 
 
-def _get_with_retry(session: requests.Session, url: str) -> Optional[requests.Response]:
-    """GET with retries: the SSC server occasionally aborts connections, for pages and files alike."""
+def _get_with_retry(session: requests.Session, url: str, unreachable: set[str]) -> Optional[requests.Response]:
+    """GET with retries: the SSC server occasionally aborts connections, for pages and files alike.
+
+    Returns None when the URL is gone (404/410, not retried) or when every attempt failed; only
+    the second case adds the URL to ``unreachable``.
+    """
     for attempt in range(1, DOWNLOAD_RETRY_ATTEMPTS + 1):
         try:
             time.sleep(REQUEST_DELAY_SECONDS)
@@ -58,10 +86,15 @@ def _get_with_retry(session: requests.Session, url: str) -> Optional[requests.Re
             response.raise_for_status()
             return response
         except requests.RequestException as e:
+            status = e.response.status_code if e.response is not None else None
+            if status in GONE_STATUS_CODES:
+                logger.info(f"Gone ({status}): {url}")
+                return None
             if attempt < DOWNLOAD_RETRY_ATTEMPTS:
                 logger.info(f"Attempt {attempt}/{DOWNLOAD_RETRY_ATTEMPTS} failed for {url}: {e} — retrying")
             else:
                 logger.warning(f"Failed to fetch {url} after {DOWNLOAD_RETRY_ATTEMPTS} attempts: {e}")
+    unreachable.add(url)
     return None
 
 
@@ -135,6 +168,31 @@ def _is_site_page(url: str) -> bool:
 def _detect_language(url: str) -> str:
     """Detect language from URL path. /en/ prefix = English, otherwise German."""
     return "en" if "/en/" in urlparse(url).path else "de"
+
+
+def _text_language(text: str) -> str:
+    """ "en" when English function words clearly outnumber German ones, otherwise "de"."""
+    words = re.findall(r"[a-zäöüß]+", text.lower())
+    german = sum(word in _GERMAN_WORDS for word in words)
+    english = sum(word in _ENGLISH_WORDS for word in words)
+    return "en" if english > 2 * german else "de"
+
+
+def _document_language(path: Path) -> str:
+    """Language of a downloaded PDF or Word file, read from its first pages.
+
+    File names don't say it: the old rule took any name ending in "e.pdf" or "e.docx" for English,
+    so "…-Psychologie.pdf" and "…_DE.docx" were labelled English.
+    """
+    try:
+        if path.suffix.lower() == ".pdf":
+            text = "\n".join((page.extract_text() or "") for page in PdfReader(str(path)).pages[:3])
+        else:
+            text = "\n".join(paragraph.text for paragraph in docx.Document(str(path)).paragraphs[:200])
+    except Exception as e:
+        logger.warning(f"Could not read {path.name} to detect its language: {e}")
+        return "de"
+    return _text_language(text)
 
 
 def _extract_main_content(soup: BeautifulSoup) -> str:
@@ -212,10 +270,11 @@ def _page_record(url: str, soup: BeautifulSoup) -> Optional[dict]:
     }
 
 
-def _crawl_site(session: requests.Session) -> tuple[list[dict], set[str]]:
+def _crawl_site(session: requests.Session, unreachable: set[str]) -> tuple[list[dict], set[str]]:
     """Breadth-first crawl of the whole SSC site.
 
-    Returns the page records and the URLs of every document the pages link to.
+    Returns the page records and the URLs of every document the pages link to. Pages that could
+    not be fetched are added to ``unreachable``.
     """
     visited: set[str] = set()
     pages: list[dict] = []
@@ -228,7 +287,7 @@ def _crawl_site(session: requests.Session) -> tuple[list[dict], set[str]]:
             continue
         visited.add(url)
 
-        response = _get_with_retry(session, url)
+        response = _get_with_retry(session, url, unreachable)
         if response is None:
             continue
 
@@ -257,13 +316,14 @@ def _crawl_site(session: requests.Session) -> tuple[list[dict], set[str]]:
     return pages, document_urls
 
 
-def _download_documents(session: requests.Session, document_urls: set[str]) -> list[dict]:
+def _download_documents(session: requests.Session, document_urls: set[str], unreachable: set[str]) -> list[dict]:
     """Download the linked PDF and Word documents into a fixed temp directory.
 
     Returns a list of dicts, each with:
         - name: Document name for the knowledge base
         - path: Path to the downloaded file, or text_content holding a download stub
           for a PDF locked with a real password
+        - sha256: digest of the downloaded bytes, for noticing a file replaced at the same URL
         - metadata: Dict with source_type, source_url, document_title, language
     """
     results: list[dict] = []
@@ -271,8 +331,6 @@ def _download_documents(session: requests.Session, document_urls: set[str]) -> l
         logger.warning("No documents linked from the SSC pages")
         return results
 
-    # Fixed path (not mkdtemp): agno's skip_if_exists hashes the file *path*, so a
-    # random temp dir per run defeats dedup and re-embeds every document on restart.
     tmp_dir = Path(tempfile.gettempdir()) / "ssc_psych_pdfs"
     tmp_dir.mkdir(exist_ok=True)
     logger.info(f"Downloading {len(document_urls)} documents to {tmp_dir}")
@@ -282,30 +340,30 @@ def _download_documents(session: requests.Session, document_urls: set[str]) -> l
         if not filename:
             continue
 
-        download = _get_with_retry(session, doc_url)
+        download = _get_with_retry(session, doc_url, unreachable)
         if download is None:
             continue
 
-        local_path = tmp_dir / filename
+        # Prefixed with a digest of the URL: the site has different files with the same name in
+        # different folders (bachelor and master versions of a guide), and the bare name let the
+        # second download overwrite the first before either was read.
+        local_path = tmp_dir / f"{hashlib.sha256(doc_url.encode('utf-8')).hexdigest()[:8]}_{filename}"
         local_path.write_bytes(download.content)
 
         filename_lower = filename.lower()
         source_type = "pdf_document" if filename_lower.endswith(".pdf") else "word_document"
         # Derive a human-readable title from the filename (strip extension)
         document_title = filename.rsplit(".", 1)[0].replace("_", " ").replace("-", " ")
-        # Simple language heuristic: filenames containing _E_ or ending with E.pdf/E.docx are English
-        language = (
-            "en" if ("_E_" in filename or filename_lower.endswith(("e.pdf", "e.docx", "_en.pdf", "_en.docx"))) else "de"
-        )
         file_label = "PDF" if source_type == "pdf_document" else "DOCX"
 
         item: dict = {
             "name": f"SSC {file_label} - {document_title}",
+            "sha256": hashlib.sha256(download.content).hexdigest(),
             "metadata": {
                 "source_type": source_type,
                 "source_url": doc_url,
                 "document_title": document_title,
-                "language": language,
+                "language": "de",
             },
         }
         if source_type == "pdf_document" and not _unlock_pdf_in_place(local_path):
@@ -319,6 +377,7 @@ def _download_documents(session: requests.Session, document_urls: set[str]) -> l
             logger.warning(f"Password-protected PDF (no empty-password unlock): {filename} — embedding download stub")
         else:
             item["path"] = local_path
+            item["metadata"]["language"] = _document_language(local_path)
 
         results.append(item)
         logger.info(f"Downloaded: {filename} → {doc_url}")
@@ -326,20 +385,31 @@ def _download_documents(session: requests.Session, document_urls: set[str]) -> l
     return results
 
 
-def scrape_ssc_site() -> tuple[list[dict], list[dict]]:
+def is_url_gone(url: str) -> Optional[bool]:
+    """True when the URL answers 404/410, False when it still loads, None when it can't be reached."""
+    unreachable: set[str] = set()
+    if _get_with_retry(_get_session(), url, unreachable) is not None:
+        return False
+    return None if url in unreachable else True
+
+
+def crawl_ssc_site() -> SiteCrawl:
     """Crawl the SSC Psychologie site and download the documents its pages link to.
 
-    Returns (pages, documents). Page records carry text_content and metadata with
-    source_type "web_page", source_url, page_title, language and content_hash; see
-    _download_documents for the document records.
+    Page records carry text_content and metadata with source_type "web_page", source_url,
+    page_title, language and content_hash; see _download_documents for the document records.
 
     Raises RuntimeError when the crawl finds no pages. The old scraper's start paths
     returned 404 after the relaunch and it quietly ingested nothing for months.
     """
     session = _get_session()
-    pages, document_urls = _crawl_site(session)
+    unreachable: set[str] = set()
+    pages, document_urls = _crawl_site(session, unreachable)
     if not pages:
         raise RuntimeError(f"SSC crawl found no pages starting from {BASE_URL}; the site structure may have changed")
-    documents = _download_documents(session, document_urls)
-    logger.info(f"Scraped {len(pages)} pages and {len(documents)} documents from the SSC Psychologie website")
-    return pages, documents
+    documents = _download_documents(session, document_urls, unreachable)
+    logger.info(
+        f"Crawled {len(pages)} pages and {len(documents)} documents from the SSC Psychologie website"
+        + (f"; {len(unreachable)} URLs unreachable" if unreachable else "")
+    )
+    return SiteCrawl(pages=pages, documents=documents, unreachable=unreachable)
