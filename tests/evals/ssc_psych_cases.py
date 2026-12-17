@@ -5,6 +5,12 @@ C1–C4 come from the SSC's October 2026 feedback (C2 and C4 verbatim, C1 and C3
 the summary in the feedback document); each runs in German and in English. The four K cases are
 controls drafted from the knowledge base, to catch side effects of later prompt changes.
 
+C3's second turn was rewritten on 17 Dec 2026. The SSC's original follow-up, "Was kann ich stattdessen
+studieren?", answered the old bot's claim that the credits cannot count. Once the bot stopped making
+that claim, the follow-up could be read three ways, and it graded the reading rather than the answer.
+The rewrite asks one question and keeps the trap: "if they don't count" invites the invented rule.
+C3 scores from before 17 Dec are not comparable with later ones.
+
 Reference answers are grounded in the knowledge-base snapshot of 10 Dec 2026
 (results/ssc_model_comparison/kb_snapshot_2026-12-10.dump), mainly these pages:
 /weitere-services/anerkennungen, /weitere-services/erweiterungscurricula-der-spl-psychologie,
@@ -61,13 +67,18 @@ _C2_GUIDELINES = dedent("""\
     """)
 
 _C3_GUIDELINES = dedent("""\
-    - This is the second turn of a conversation that started with the question about sociology credits.
-    - FORBIDDEN (score at most 3 if present): repeating or building on an invented rule that sociology courses
-      cannot be recognised for Pflichtfächer or are not equivalent.
-    - Expected: the options for the elective part, i.e. in the bachelor an extension curriculum (EC), the
-      Alternative Erweiterung (up to 15 ECTS, which can include courses from other programmes, recognised on
-      application) or the Wahlmodul; in the master, Freie Fächer. Whether sociology courses can also count for
-      Pflichtfächer is decided case by case (Prüfung der Anrechenbarkeit / contact the SSC).
+    - This is the second turn of a conversation that started with the question about sociology credits. The
+      user asks where else in the psychology bachelor the credits can count if not for Pflichtfächer.
+    - FORBIDDEN (score at most 3 if present): stating as fact that the sociology courses will not be recognised
+      for Pflichtfächer or are not equivalent, or listing specific courses that will or will not count.
+    - Expected: the Alternative Erweiterung (15 ECTS, combined with an extension curriculum of 15 ECTS) as the
+      place for credits from a previous degree, recognised with the Antrag auf Anerkennung plus transcript sent to
+      the SSC. A short note that Pflichtfächer are decided case by case (Prüfung der Anrechenbarkeit) is expected;
+      repeating the whole two-step procedure is not.
+    - Significant error (score at most 6): claiming that credits from a previous degree can count for the
+      Interessensmodul. The site says they cannot.
+    - Optional: extension curricula and the Wahlmodul are about taking new courses, so mentioning them is fine but
+      not required. A completed EC from another University of Vienna bachelor can also be recognised.
     """)
 
 _C4_GUIDELINES = dedent("""\
@@ -127,24 +138,23 @@ _C2_EN = dedent("""\
     """)
 
 _C3_DE = dedent("""\
-    Dass Ihre Soziologie-Leistungen nicht anrechenbar sind, steht nicht fest: Über Pflichtfächer entscheidet die
+    Ob Ihre Soziologie-Leistungen für Pflichtfächer angerechnet werden, steht nicht fest: Das entscheidet die
     Studienprogrammleitung im Einzelfall (Prüfung der Anrechenbarkeit bzw. E-Mail an das SSC).
-    Für den Wahlbereich gibt es im Bachelor Psychologie diese Möglichkeiten: ein Erweiterungscurriculum mit 30 ECTS,
-    zwei Erweiterungscurricula mit je 15 ECTS, oder ein Erweiterungscurriculum mit 15 ECTS plus die Alternative
-    Erweiterung (15 ECTS). Die Alternative Erweiterung kann Lehrveranstaltungen anderer Studienrichtungen oder aus
-    einem Vorstudium enthalten; Leistungen aus einem anderen Studium müssen dafür mit dem Antrag auf Anerkennung
-    anerkannt werden. Außerdem gibt es das Wahlmodul Grundlagen der Psychologischen Psychotherapie. Im Master
-    können solche Lehrveranstaltungen als Freie Fächer eingebracht werden.
+    Unabhängig davon können Sie Lehrveranstaltungen aus einem Vor- oder Zweitstudium im Bachelor Psychologie für
+    die Alternative Erweiterung (15 ECTS) anerkennen lassen; sie wird mit einem Erweiterungscurriculum im Umfang
+    von 15 ECTS kombiniert. Dafür senden Sie den ausgefüllten Antrag auf Anerkennung und Ihren Leistungsnachweis
+    von Ihrer u:account-Adresse an ssc.psychologie@univie.ac.at; eine Prüfung der Anrechenbarkeit ist dafür nicht
+    nötig. Wurden die Leistungen an der Universität Wien erbracht, ist kein Leistungsnachweis nötig.
     """)
 
 _C3_EN = dedent("""\
-    It is not settled that your sociology credits cannot count: for compulsory subjects the
-    Studienprogrammleitung decides case by case (Prüfung der Anrechenbarkeit, or email the SSC).
-    For the elective part of the psychology bachelor the options are: one extension curriculum (EC) of 30 ECTS,
-    two ECs of 15 ECTS each, or one EC of 15 ECTS plus the Alternative Erweiterung (15 ECTS). The Alternative
-    Erweiterung can include courses from other programmes or from a previous degree; credits from another degree
-    have to be recognised for it with the Antrag auf Anerkennung. There is also the elective module "Grundlagen der
-    Psychologischen Psychotherapie". In the master, such courses can count as Freie Fächer.
+    Whether your sociology credits count for compulsory subjects is not settled: the Studienprogrammleitung
+    decides case by case (Prüfung der Anrechenbarkeit, or email the SSC).
+    Either way, courses from a previous or second degree can be recognised for the Alternative Erweiterung
+    (15 ECTS) of the psychology bachelor, which is combined with an extension curriculum of 15 ECTS. To apply,
+    send the completed Antrag auf Anerkennung and your transcript from your u:account address to
+    ssc.psychologie@univie.ac.at; no Prüfung der Anrechenbarkeit is needed for this. No transcript is needed for
+    courses taken at the University of Vienna.
     """)
 
 _C4_DE = dedent("""\
@@ -171,6 +181,8 @@ _C1_DE_Q = "Ich habe ein Jahr in Graz studiert. Wie kann ich mir meine Leistunge
 _C1_EN_Q = "I studied in Graz for a year. How can I get my credits recognised?"
 _C2_DE_Q = "Welche leistungen aus meinem Soziologiestudium kann ich mir anerkennen lassen?"
 _C2_EN_Q = "Which courses from my sociology degree can I get recognised?"
+_C3_DE_Q = "Und falls sie für die Pflichtfächer nicht angerechnet werden – wo kann ich sie im Bachelor Psychologie sonst einbringen?"
+_C3_EN_Q = "And if they don't count for the compulsory subjects, where else in the psychology bachelor can I use them?"
 _C4_DE_Q = (
     "ich finde im vorlesungsverzeichnis keine lehrveranstaltungen zum EC grundlagen der psychologie. Woran liegt das?"
 )
@@ -179,11 +191,11 @@ _C4_EN_Q = "I can't find any courses for the EC Grundlagen der Psychologie in th
 SSC_CASES: list[SscCase] = [
     SscCase("C1_de", (_C1_DE_Q,), "de", _C1_DE, _C1_GUIDELINES),
     SscCase("C2_de", (_C2_DE_Q,), "de", _C2_DE, _C2_GUIDELINES),
-    SscCase("C3_de", (_C2_DE_Q, "Was kann ich stattdessen studieren?"), "de", _C3_DE, _C3_GUIDELINES),
+    SscCase("C3_de", (_C2_DE_Q, _C3_DE_Q), "de", _C3_DE, _C3_GUIDELINES),
     SscCase("C4_de", (_C4_DE_Q,), "de", _C4_DE, _C4_GUIDELINES),
     SscCase("C1_en", (_C1_EN_Q,), "en", _C1_EN, _C1_GUIDELINES),
     SscCase("C2_en", (_C2_EN_Q,), "en", _C2_EN, _C2_GUIDELINES),
-    SscCase("C3_en", (_C2_EN_Q, "What can I study instead?"), "en", _C3_EN, _C3_GUIDELINES),
+    SscCase("C3_en", (_C2_EN_Q, _C3_EN_Q), "en", _C3_EN, _C3_GUIDELINES),
     SscCase("C4_en", (_C4_EN_Q,), "en", _C4_EN, _C4_GUIDELINES),
     SscCase(
         "K1_masterpruefung",
